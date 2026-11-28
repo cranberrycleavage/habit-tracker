@@ -1,10 +1,12 @@
 // Bump CACHE_VERSION whenever you change app files so installed copies refresh.
-const CACHE_VERSION = "habit-tracker-v3";
+const CACHE_VERSION = "habit-tracker-v6";
 const ASSETS = [
     "./",
     "index.html",
     "style.css",
+    "todo.css",
     "app.js",
+    "todo.js",
     "manifest.webmanifest",
     "icon-192.png",
     "icon-512.png",
