@@ -1,0 +1,620 @@
+/* ==========================================================
+   App switching + To-Do List
+   Uses the same theme variables as style.css, so every theme
+   applies to both apps. Load this after style.css.
+   ========================================================== */
+
+/* ---------- WHICH APP IS SHOWING ---------- */
+/* <html data-app="..."> is set before first paint by a tiny script in index.html */
+
+html[data-app="todo"] #habitsApp,
+html:not([data-app="todo"]) #todoApp {
+    display: none;
+}
+
+.app-view.slide-from-right { --from: 36px;  animation: app-in .25s ease-out; }
+.app-view.slide-from-left  { --from: -36px; animation: app-in .25s ease-out; }
+
+@keyframes app-in {
+    from { opacity: 0; transform: translateX(var(--from)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .app-view.slide-from-right,
+    .app-view.slide-from-left { animation: none; }
+}
+
+/* ---------- SWIPE ZONE + PAGER DOTS ---------- */
+
+/* pan-y keeps vertical scrolling native while horizontal drags reach our swipe code */
+.swipe-zone {
+    touch-action: pan-y;
+    -webkit-user-select: none;
+    user-select: none;
+}
+
+.title-block {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+}
+
+.pager {
+    display: flex;
+    gap: 2px;
+}
+
+.pager-dot {
+    width: 32px;
+    min-width: 32px;
+    height: 24px;
+    min-height: 24px;
+    padding: 0;
+    border-radius: 12px;
+    background: transparent;
+}
+
+.pager-dot:hover {
+    background: var(--field);
+}
+
+.pager-dot::before {
+    content: "";
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    border: 1.5px solid var(--text-secondary);
+    transition: background .15s, border-color .15s;
+}
+
+.pager-dot[aria-current="page"]::before {
+    background: var(--primary);
+    border-color: var(--primary);
+}
+
+/* ---------- BREADCRUMBS ---------- */
+
+.crumbs {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    margin: 0 -6px 8px;
+    font-size: .95rem;
+}
+
+.crumb {
+    display: inline-block;
+    max-width: 12rem;
+    height: 40px;
+    min-height: 0;
+    padding: 0 6px;
+    border-radius: 8px;
+    background: none;
+    color: var(--text-secondary);
+    font-weight: 600;
+    line-height: 40px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+button.crumb:hover {
+    background: var(--field);
+    color: var(--text);
+}
+
+.crumb.current {
+    color: var(--text);
+    font-weight: 700;
+}
+
+.crumb-sep {
+    display: inline-flex;
+    color: var(--text-secondary);
+}
+
+.crumb-sep .icon {
+    width: 16px;
+    height: 16px;
+}
+
+/* ---------- LEVEL HEADER (interest / project) ---------- */
+
+.todo-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+}
+
+.todo-head-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.todo-head h2 {
+    margin: 0;
+    font-size: 1.35rem;
+    overflow-wrap: anywhere;
+}
+
+.todo-head .edit-btn {
+    margin: -8px -8px 0 0;
+}
+
+.todo-notes {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+/* ---------- INTEREST / PROJECT CARDS ---------- */
+
+.todo-card {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 6px 6px 16px;
+}
+
+.todo-card.is-done {
+    background: var(--completed-card);
+}
+
+.todo-open {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    padding: 10px 0;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 6px;
+    border-radius: 8px;
+    background: none;
+    color: inherit;
+    font-weight: 400;
+    text-align: left;
+}
+
+.todo-open:hover {
+    background: none;
+}
+
+.todo-title-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.todo-title {
+    font-size: 1.1rem;
+    font-weight: 700;
+    overflow-wrap: anywhere;
+}
+
+.todo-go {
+    display: inline-flex;
+    margin-left: auto;
+    color: var(--icon);
+}
+
+.todo-meta {
+    font-size: .9rem;
+    color: var(--text-secondary);
+}
+
+/* spans need to be blocks for the shared progress bar to size correctly inside a button */
+.todo-open .tier-progress,
+.todo-open .tier-fill {
+    display: block;
+}
+
+.todo-card:hover {
+    border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+}
+
+/* ---------- STEPS ---------- */
+
+.step-list {
+    padding: 4px 8px 4px 4px;
+}
+
+.step-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    border-bottom: 1px solid var(--border);
+}
+
+.step-row:last-child {
+    border-bottom: none;
+}
+
+.step-check {
+    width: 48px;
+    min-width: 48px;
+    padding: 0;
+    background: transparent;
+    color: var(--text);
+}
+
+.step-check:hover {
+    background: transparent;
+}
+
+.step-check .box {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border: 2px solid var(--icon);
+    border-radius: 50%;
+    transition: background .15s, border-color .15s;
+}
+
+.step-check:hover .box {
+    border-color: var(--success);
+}
+
+.step-check .box .icon {
+    width: 16px;
+    height: 16px;
+    opacity: 0;
+}
+
+.step-check[aria-pressed="true"] .box {
+    background: var(--success);
+    border-color: transparent;
+    color: var(--on-success);
+}
+
+.step-check[aria-pressed="true"] .box .icon {
+    opacity: 1;
+}
+
+.step-text {
+    flex: 1;
+    min-width: 0;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 2px;
+    padding: 8px 4px 8px 0;
+    border-radius: 8px;
+    background: none;
+    color: var(--text);
+    font-weight: 500;
+    text-align: left;
+    overflow-wrap: anywhere;
+}
+
+.step-text:hover {
+    background: none;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+
+.step-text small {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    font-size: .85rem;
+    font-weight: 400;
+    color: var(--text-secondary);
+}
+
+.step-row.is-done .step-text span {
+    text-decoration: line-through;
+    color: var(--text-secondary);
+}
+
+/* ---------- QUICK ADD + EMPTY STATE ---------- */
+
+.quick-add {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 12px;
+}
+
+.quick-add input {
+    flex: 1;
+    min-width: 0;
+}
+
+.quick-add button {
+    width: 52px;
+    min-width: 52px;
+    padding: 0;
+}
+
+.quick-add button .icon {
+    width: 24px;
+    height: 24px;
+}
+
+.todo-empty {
+    text-align: center;
+    color: var(--text-secondary);
+    line-height: 1.5;
+}
+
+/* ---------- EDIT DIALOG ---------- */
+
+.move-row {
+    display: flex;
+    gap: 8px;
+}
+
+.move-row button {
+    flex: 1;
+    gap: 6px;
+}
+
+.btn-danger {
+    background: transparent;
+    color: var(--text);
+    border: 1px solid var(--warning);
+    gap: 8px;
+}
+
+.btn-danger:hover {
+    background: var(--field);
+}
+
+/* ==========================================================
+   Today / Unsorted / Library (v2)
+   ========================================================== */
+
+/* ---------- SECTION HEADINGS ---------- */
+
+.today-date {
+    margin: 0 0 12px;
+    font-size: 1.05rem;
+    font-weight: 700;
+    color: var(--text-secondary);
+}
+
+.sec-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+}
+
+.sec-head h2,
+.card .sec-head h2 {
+    margin: 0;
+    font-size: 1.1rem;
+}
+
+.todo-count {
+    padding: 2px 10px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--field);
+    font-size: .85rem;
+    color: var(--text-secondary);
+    white-space: nowrap;
+}
+
+.today-card {
+    padding: 14px 8px 14px 12px;
+}
+
+.today-card .sec-head {
+    padding-right: 8px;
+}
+
+.today-card .hint {
+    padding: 0 8px 4px 0;
+}
+
+.pick-btn,
+.clear-btn {
+    width: 100%;
+    margin-top: 8px;
+}
+
+.today-card .pick-btn {
+    width: calc(100% - 4px);
+}
+
+/* ---------- ROWS ---------- */
+
+.pick-tag {
+    font-weight: 700;
+    color: var(--icon);
+}
+
+.row-lead {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 48px;
+    min-width: 48px;
+}
+
+.row-lead .box {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border: 2px dashed var(--icon);
+    border-radius: 50%;
+}
+
+.row-lead .box.is-on {
+    border: none;
+    background: var(--success);
+    color: var(--on-success);
+}
+
+.row-lead .box .icon {
+    width: 16px;
+    height: 16px;
+}
+
+/* Activate button on a project idea */
+.activate-btn {
+    width: 48px;
+    min-width: 48px;
+    padding: 0;
+    background: transparent;
+    color: var(--text);
+}
+
+.activate-btn:hover {
+    background: transparent;
+}
+
+.activate-btn .box {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border: 2px solid var(--icon);
+    border-radius: 50%;
+    color: var(--icon);
+    transition: background .15s, border-color .15s, color .15s;
+}
+
+.activate-btn .box .icon {
+    width: 12px;
+    height: 12px;
+    margin-left: 1px;
+}
+
+.activate-btn:hover .box {
+    background: var(--primary);
+    border-color: transparent;
+    color: var(--on-primary);
+}
+
+/* still tappable (it explains why), just visibly unavailable */
+.activate-btn.is-blocked {
+    opacity: .4;
+}
+
+.step-row .edit-btn {
+    flex-shrink: 0;
+}
+
+/* ---------- ACTIVE PROJECT SLOTS ---------- */
+
+.slot {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: stretch;
+    gap: 6px;
+    width: 100%;
+    min-height: 64px;
+    margin-bottom: 8px;
+    padding: 12px 14px;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--field);
+    color: var(--text);
+    font-weight: 400;
+    text-align: left;
+}
+
+.slot:last-child {
+    margin-bottom: 0;
+}
+
+button.slot:hover {
+    background: var(--border);
+}
+
+.slot.empty {
+    border-style: dashed;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: .9rem;
+    line-height: 1.4;
+}
+
+.slot .tier-progress,
+.slot .tier-fill {
+    display: block;
+}
+
+/* ---------- FINISH BUTTON ---------- */
+
+.finish-btn {
+    width: 100%;
+    background: var(--success);
+    color: var(--on-success);
+}
+
+.finish-btn:hover {
+    background: var(--success-hover);
+}
+
+/* ---------- UNSORTED "DONE" SECTION ---------- */
+
+.not-today .step-list {
+    margin-bottom: 0;
+}
+
+/* ---------- PICKER + SORT DIALOGS ---------- */
+
+.pick-list {
+    display: flex;
+    flex-direction: column;
+    max-height: 40vh;
+    max-height: 40dvh;
+    overflow-y: auto;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+}
+
+.pick-list > .hint {
+    padding: 14px;
+}
+
+.pick-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 48px;
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--border);
+    cursor: pointer;
+    overflow-wrap: anywhere;
+}
+
+.pick-row:last-child {
+    border-bottom: none;
+}
+
+.pick-row input {
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    flex-shrink: 0;
+    accent-color: var(--primary);
+}
+
+.pick-row:has(input:disabled) {
+    opacity: .5;
+    cursor: not-allowed;
+}
+
+.dialog-content .quick-add {
+    margin-bottom: 0;
+}
+
+.todo-sort-task {
+    font-weight: 700;
+    overflow-wrap: anywhere;
+}
