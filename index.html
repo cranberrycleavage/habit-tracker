@@ -13,25 +13,121 @@
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-title" content="Habits">
 
+    <!-- Restore the last-open app before first paint so there is no flash of the wrong one -->
+    <script>
+        try {
+            document.documentElement.dataset.app =
+                localStorage.getItem("activeApp_v1") === "todo" ? "todo" : "habits";
+        } catch (e) {
+            document.documentElement.dataset.app = "habits";
+        }
+    </script>
+
     <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="todo.css">
 </head>
 <body>
-    <header class="app-header">
-        <div class="header-side">
-            <button id="addHabitMenuBtn" class="header-icon-btn" data-icon="plus"
-                title="Add habit" aria-label="Add habit"></button>
-        </div>
+    <!-- ======================= HABIT TRACKER ======================= -->
+    <div id="habitsApp" class="app-view">
+        <header class="app-header swipe-zone">
+            <div class="header-side">
+                <button id="addHabitMenuBtn" class="header-icon-btn" data-icon="plus"
+                    title="Add habit" aria-label="Add habit"></button>
+            </div>
 
-        <h1>Habit Tracker</h1>
+            <div class="title-block">
+                <h1>Habit Tracker</h1>
+                <div class="pager" role="group" aria-label="Switch app">
+                    <button type="button" class="pager-dot" data-app-go="habits" aria-label="Habit Tracker"></button>
+                    <button type="button" class="pager-dot" data-app-go="todo" aria-label="To-Do List"></button>
+                </div>
+            </div>
 
-        <div class="header-side end">
-            <button id="statsBtn" class="header-icon-btn" data-icon="chart-column"
-                title="Stats" aria-label="Open stats"></button>
-            <button id="settingsBtn" class="header-icon-btn" data-icon="settings"
-                title="Settings" aria-label="Open settings"></button>
-        </div>
-    </header>
+            <div class="header-side end">
+                <button id="statsBtn" class="header-icon-btn" data-icon="chart-column"
+                    title="Stats" aria-label="Open stats"></button>
+                <button id="settingsBtn" class="header-icon-btn" data-icon="settings"
+                    title="Settings" aria-label="Open settings"></button>
+            </div>
+        </header>
 
+        <main>
+            <section class="card nudge" id="backupNudge" hidden>
+                <p id="nudgeText"></p>
+                <div class="nudge-actions">
+                    <button type="button" id="nudgeExportBtn">Export now</button>
+                    <button type="button" id="nudgeLaterBtn" class="secondary">Later</button>
+                </div>
+            </section>
+
+            <div class="view-toggle">
+                <button type="button" data-view="standard" aria-pressed="true">Standard</button>
+                <button type="button" data-view="compact" aria-pressed="false">Compact</button>
+                <button type="button" data-view="focus" aria-pressed="false">Focus</button>
+            </div>
+
+            <div class="toolbar">
+                <button type="button" id="hideCompletedBtn" class="pill" aria-pressed="false">Hide done</button>
+                <button type="button" id="badDayBtn" class="pill" aria-pressed="false">Bad day: Tier 1 only</button>
+            </div>
+
+            <section class="card" id="tierSummary">
+                <h2>Tier Progress</h2>
+                <div id="tierRows"></div>
+            </section>
+
+            <div id="habitList"></div>
+        </main>
+    </div>
+
+    <!-- ======================= TO-DO LIST ======================= -->
+    <div id="todoApp" class="app-view">
+        <header class="app-header swipe-zone">
+            <div class="header-side">
+                <button id="todoBackBtn" class="header-icon-btn" data-todo-icon="arrow-left"
+                    title="Back" aria-label="Back" hidden></button>
+            </div>
+
+            <div class="title-block">
+                <h1>To-Do List</h1>
+                <div class="pager" role="group" aria-label="Switch app">
+                    <button type="button" class="pager-dot" data-app-go="habits" aria-label="Habit Tracker"></button>
+                    <button type="button" class="pager-dot" data-app-go="todo" aria-label="To-Do List"></button>
+                </div>
+            </div>
+
+            <div class="header-side end">
+                <button id="todoSettingsBtn" class="header-icon-btn" data-todo-icon="settings"
+                    title="To-do settings" aria-label="Open to-do settings"></button>
+            </div>
+        </header>
+
+        <main>
+            <div id="todoTabs" class="view-toggle" role="group" aria-label="To-do sections">
+                <button type="button" data-tab="today" aria-pressed="true">Today</button>
+                <button type="button" data-tab="unsorted" aria-pressed="false">Unsorted</button>
+                <button type="button" data-tab="library" aria-pressed="false">Library</button>
+            </div>
+
+            <nav id="todoCrumbs" class="crumbs" aria-label="Where you are" hidden></nav>
+
+            <section id="todoHead" class="card todo-head" hidden></section>
+
+            <div id="todoToolbar" class="toolbar" hidden>
+                <button type="button" id="todoHideDoneBtn" class="pill" aria-pressed="false">Hide done</button>
+            </div>
+
+            <div id="todoList"></div>
+
+            <form id="todoQuickAdd" class="quick-add" autocomplete="off" novalidate hidden>
+                <label for="todoQuickInput" id="todoQuickLabel" class="sr-only">Add a task</label>
+                <input id="todoQuickInput" maxlength="120" placeholder="Add a task" enterkeyhint="done">
+                <button type="submit" title="Add" aria-label="Add" data-todo-icon="plus"></button>
+            </form>
+        </main>
+    </div>
+
+    <!-- ======================= HABIT DIALOGS ======================= -->
     <dialog id="habitDialog" class="dialog" aria-labelledby="habitDialogTitle">
         <form id="habitForm" method="dialog" class="dialog-content">
             <div class="dialog-header">
@@ -47,6 +143,49 @@
 
             <label for="habitTime">Scheduled time</label>
             <input id="habitTime" type="time" required>
+
+            <label for="habitRepeat">Repeats</label>
+            <select id="habitRepeat">
+                <option value="daily">Every day</option>
+                <option value="weekdays">Specific weekdays</option>
+                <option value="weekly">Times per week</option>
+                <option value="interval">Every N days</option>
+                <option value="monthly">Monthly</option>
+            </select>
+
+            <div id="repeatWeekdays" class="repeat-fields" hidden>
+                <div id="weekdayChips" class="chips" role="group" aria-label="Days of the week"></div>
+            </div>
+
+            <div id="repeatWeekly" class="repeat-fields" hidden>
+                <label for="repeatCount">Times per week</label>
+                <input id="repeatCount" type="number" min="1" max="7" inputmode="numeric" required>
+            </div>
+
+            <div id="repeatInterval" class="repeat-fields" hidden>
+                <label for="repeatEvery">Repeat every (days)</label>
+                <input id="repeatEvery" type="number" min="2" max="365" inputmode="numeric" required>
+            </div>
+
+            <div id="repeatMonthly" class="repeat-fields" hidden>
+                <label for="monthlyMode">Monthly on</label>
+                <select id="monthlyMode">
+                    <option value="date">A date</option>
+                    <option value="first">The first&hellip;</option>
+                </select>
+
+                <div id="monthlyDayField" class="repeat-fields">
+                    <label for="monthlyDay">Day of the month (short months use their last day)</label>
+                    <input id="monthlyDay" type="number" min="1" max="31" inputmode="numeric" required>
+                </div>
+
+                <div id="monthlyWeekdayField" class="repeat-fields" hidden>
+                    <label for="monthlyWeekday">Weekday</label>
+                    <select id="monthlyWeekday"><option value="0">Sunday</option><option value="1">Monday</option><option value="2">Tuesday</option><option value="3">Wednesday</option><option value="4">Thursday</option><option value="5">Friday</option><option value="6">Saturday</option></select>
+                </div>
+            </div>
+
+            <p id="repeatError" class="hint field-error" role="alert"></p>
 
             <button type="submit" id="habitSubmitBtn">Add habit</button>
         </form>
@@ -165,33 +304,120 @@
         </div>
     </dialog>
 
-    <main>
-        <section class="card nudge" id="backupNudge" hidden>
-            <p id="nudgeText"></p>
-            <div class="nudge-actions">
-                <button type="button" id="nudgeExportBtn">Export now</button>
-                <button type="button" id="nudgeLaterBtn" class="secondary">Later</button>
+    <!-- ======================= TO-DO DIALOGS ======================= -->
+    <dialog id="todoEditDialog" class="dialog" aria-labelledby="todoEditTitle">
+        <form id="todoEditForm" method="dialog" class="dialog-content">
+            <div class="dialog-header">
+                <h2 id="todoEditTitle">Edit</h2>
+                <button type="button" class="dialog-close" data-close aria-label="Close">&times;</button>
             </div>
-        </section>
 
-        <div class="view-toggle">
-            <button type="button" data-view="standard" aria-pressed="true">Standard</button>
-            <button type="button" data-view="compact" aria-pressed="false">Compact</button>
-            <button type="button" data-view="focus" aria-pressed="false">Focus</button>
+            <label for="todoEditName" id="todoEditNameLabel">Name</label>
+            <input id="todoEditName" maxlength="120" autocomplete="off" required>
+
+            <div id="todoParentField" class="settings-field" hidden>
+                <label for="todoEditParent">Interest</label>
+                <select id="todoEditParent"></select>
+            </div>
+
+            <label for="todoEditNotes">Notes (optional)</label>
+            <textarea id="todoEditNotes" rows="3" maxlength="2000"></textarea>
+
+            <button type="submit">Save</button>
+
+            <div id="todoStatusRow" class="move-row" hidden>
+                <button type="button" id="todoStatusPrimary" class="secondary"></button>
+                <button type="button" id="todoStatusSecondary" class="secondary"></button>
+            </div>
+
+            <div class="move-row">
+                <button type="button" id="todoMoveUp" class="secondary" data-todo-icon-label="chevron-up">Move up</button>
+                <button type="button" id="todoMoveDown" class="secondary" data-todo-icon-label="chevron-down">Move down</button>
+            </div>
+
+            <button type="button" id="todoDeleteBtn" class="btn-danger" data-todo-icon-label="trash">Delete</button>
+        </form>
+    </dialog>
+
+    <dialog id="todoSortDialog" class="dialog" aria-labelledby="todoSortTitle">
+        <form id="todoSortForm" method="dialog" class="dialog-content">
+            <div class="dialog-header">
+                <h2 id="todoSortTitle">Sort task</h2>
+                <button type="button" class="dialog-close" data-close aria-label="Close">&times;</button>
+            </div>
+
+            <p id="todoSortTask" class="todo-sort-task"></p>
+
+            <div id="todoSortFields" class="settings-field">
+                <label for="todoSortTarget">Move it to</label>
+                <select id="todoSortTarget"></select>
+            </div>
+
+            <p id="todoSortHint" class="hint"></p>
+
+            <button type="submit" id="todoSortGo">Sort task</button>
+        </form>
+    </dialog>
+
+    <dialog id="todoPickDialog" class="dialog" aria-labelledby="todoPickTitle">
+        <div class="dialog-content">
+            <div class="dialog-header">
+                <h2 id="todoPickTitle">Pick tasks</h2>
+                <button type="button" class="dialog-close" data-close aria-label="Close">&times;</button>
+            </div>
+
+            <p id="todoPickHint" class="hint"></p>
+            <div id="todoPickList" class="pick-list"></div>
+
+            <form id="todoPickAdd" class="quick-add" autocomplete="off" novalidate>
+                <label for="todoPickInput" class="sr-only">New task</label>
+                <input id="todoPickInput" maxlength="120" placeholder="Or add a new task" enterkeyhint="done">
+                <button type="submit" title="Add task" aria-label="Add task" data-todo-icon="plus"></button>
+            </form>
+
+            <button type="button" id="todoPickDone">Add to Today</button>
         </div>
+    </dialog>
 
-        <div class="toolbar">
-            <button type="button" id="hideCompletedBtn" class="pill" aria-pressed="false">Hide done</button>
-            <button type="button" id="badDayBtn" class="pill" aria-pressed="false">Bad day: Tier 1 only</button>
+    <dialog id="todoSettingsDialog" class="dialog" aria-labelledby="todoSettingsTitle">
+        <div class="dialog-content">
+            <div class="dialog-header">
+                <h2 id="todoSettingsTitle">To-do settings</h2>
+                <button type="button" class="dialog-close" data-close aria-label="Close settings">&times;</button>
+            </div>
+
+            <button type="button" id="todoExportBtn">Export JSON</button>
+            <p id="todoExportText" class="hint"></p>
+
+            <label class="import-button">
+                Import JSON
+                <input type="file" id="todoImportFile" accept=".json" class="sr-only">
+            </label>
+
+            <div class="settings-field">
+                <label for="todoThemeSelector">Theme (shared with Habit Tracker)</label>
+                <select id="todoThemeSelector"></select>
+            </div>
         </div>
+    </dialog>
 
-        <section class="card" id="tierSummary">
-            <h2>Tier Progress</h2>
-            <div id="tierRows"></div>
-        </section>
+    <dialog id="todoImportDialog" class="dialog" aria-labelledby="todoImportTitle">
+        <div class="dialog-content">
+            <div class="dialog-header">
+                <h2 id="todoImportTitle">Import to-do list</h2>
+                <button type="button" class="dialog-close" data-close aria-label="Close">&times;</button>
+            </div>
 
-        <div id="habitList"></div>
-    </main>
+            <p id="todoImportSummary" class="hint"></p>
+            <p class="hint">
+                Merge keeps everything you have and adds whatever is new in the file.
+                Replace swaps your whole to-do list for the file's contents.
+            </p>
+
+            <button type="button" id="todoImportMergeBtn">Merge with current list</button>
+            <button type="button" id="todoImportReplaceBtn" class="secondary">Replace everything</button>
+        </div>
+    </dialog>
 
     <div id="toast" class="toast" popover="manual" role="status" aria-live="polite">
         <span id="toastMsg"></span>
@@ -199,5 +425,6 @@
     </div>
 
     <script src="app.js"></script>
+    <script src="todo.js"></script>
 </body>
 </html>
