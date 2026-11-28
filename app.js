@@ -12,6 +12,8 @@ const DAY_MS = 86400000;
 const NUDGE_AFTER_DAYS = 7;   // remind to back up after this long without an export
 const NUDGE_SNOOZE_DAYS = 3;  // "Later" hides the reminder for this long
 const hasPopover = "showPopover" in HTMLElement.prototype;
+const WEEKDAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const WEEKDAY_LONG = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const VIEWS = ["standard", "compact", "focus"];
 const TIERS = [1, 2, 3, 4, 5];
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -40,6 +42,7 @@ const ICONS = {
     sparkles: `<path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/><path d="M20 2v4"/><path d="M22 4h-4"/><circle cx="4" cy="20" r="2"/>`,
     trash: `<path d="M10 11v6"/><path d="M14 11v6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>`,
     "chart-column": `<path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>`,
+    repeat: `<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>`,
     archive: `<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>`,
     "archive-restore": `<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h2"/><path d="M20 8v11a2 2 0 0 1-2 2h-2"/><path d="m9 15 3-3 3 3"/><path d="M12 12v9"/>`
 };
@@ -85,6 +88,30 @@ function toDayKey(value) {
     return Number.isNaN(d.getTime()) ? null : dayKey(d);
 }
 
+// Whole days from key a to key b (DST-safe)
+function diffDays(a, b) {
+    const [ay, am, ad] = a.split("-").map(Number);
+    const [by, bm, bd] = b.split("-").map(Number);
+    return Math.round((Date.UTC(by, bm - 1, bd) - Date.UTC(ay, am - 1, ad)) / DAY_MS);
+}
+
+function* eachDay(from, to) {
+    const [y, m, d] = from.split("-").map(Number);
+    const dt = new Date(y, m - 1, d);
+
+    for (let k = dayKey(dt); k <= to; dt.setDate(dt.getDate() + 1), k = dayKey(dt)) {
+        yield k;
+    }
+}
+
+// First day of the week containing `key`, honoring the Mon/Sun setting
+function weekStartKey(key) {
+    const [y, m, d] = key.split("-").map(Number);
+    const dow = new Date(y, m - 1, d).getDay();
+    const offset = settings.weekStart === "mon" ? (dow + 6) % 7 : dow;
+    return dayKey(new Date(y, m - 1, d - offset));
+}
+
 /* ==========================================================
    Data model
    ========================================================== */
@@ -107,6 +134,7 @@ function normalizeHabit(raw) {
         scheduled: TIME_RE.test(raw?.scheduled) ? raw.scheduled : "",
         notes: typeof raw?.notes === "string" ? raw.notes : "",
         archived: raw?.archived === true,
+        repeat: normalizeSchedule(raw?.repeat),
         created,
         completions: days
     };
@@ -167,6 +195,7 @@ const openNotes = new Set(); // Keeps note panels open across re-renders
 
 let pendingImport = null;    // parsed import waiting for Merge / Replace
 let installPrompt = null;
+let notTodayOpen = false;
 let toastTimer;
 
 let settings = {
@@ -214,19 +243,396 @@ function saveSettings() {
 }
 
 const find = id => tasks.find(h => h.id === id);
-const isDoneToday = h => h.completions.includes(dayKey());
+const isDoneToday = h => scheduleInfo(h).isDone;
 
-function getStreak(habit) {
-    const days = new Set(habit.completions);
-    let key = dayKey();
-    if (!days.has(key)) key = prevDay(key); // today not done yet doesn't break it
+/* ==========================================================
+   Schedules: what's due, what's done, and streaks
 
+   Every habit has a "repeat" rule:
+     daily     { type: "daily" }
+     weekdays  { type: "weekdays", days: [1, 3, 5] }          0 = Sunday
+     weekly    { type: "weekly", count: 3 }                    flexible, per week
+     interval  { type: "interval", every: 3 }                  rolling, from last completion
+     monthly   { type: "monthly", mode: "date", day: 15 }
+               { type: "monthly", mode: "first", weekday: 0 }  first Sunday
+
+   Weekday and monthly habits have fixed due dates. A check-off is credited to:
+     - the due date it falls on, or
+     - the most recent missed due date, if it's before the next one (catch-up), or
+     - the next due date if the last one is already done (early).
+   ========================================================== */
+const ordinal = n => {
+    const s = ["th", "st", "nd", "rd"], v = n % 100;
+    return n + (s[(v - 20) % 10] || s[v] || s[0]);
+};
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const shortDay = key => fmtDate(key, { weekday: "short" });
+const shortDate = key => fmtDate(key, { month: "short", day: "numeric" });
+
+function futureWhen(key, today) {
+    const n = diffDays(today, key);
+    if (n === 1) return "tomorrow";
+    return n < 7 ? shortDay(key) : shortDate(key);
+}
+
+function pastWhen(key, today) {
+    const n = diffDays(key, today);
+    if (n === 1) return "yesterday";
+    return n < 7 ? shortDay(key) : shortDate(key);
+}
+
+function normalizeSchedule(raw) {
+    switch (raw?.type) {
+        case "weekdays": {
+            const days = [...new Set((Array.isArray(raw.days) ? raw.days : []).map(Number)
+                .filter(d => Number.isInteger(d) && d >= 0 && d <= 6))].sort((a, b) => a - b);
+            return days.length ? { type: "weekdays", days } : { type: "daily" };
+        }
+        case "weekly": {
+            const count = Math.round(Number(raw.count));
+            return { type: "weekly", count: count >= 1 && count <= 7 ? count : 1 };
+        }
+        case "interval": {
+            const every = Math.round(Number(raw.every));
+            return every >= 2 && every <= 365 ? { type: "interval", every } : { type: "daily" };
+        }
+        case "monthly": {
+            if (raw.mode === "first") {
+                const weekday = Number(raw.weekday);
+                return {
+                    type: "monthly", mode: "first",
+                    weekday: Number.isInteger(weekday) && weekday >= 0 && weekday <= 6 ? weekday : 0
+                };
+            }
+            const day = Math.round(Number(raw.day));
+            return { type: "monthly", mode: "date", day: day >= 1 && day <= 31 ? day : 1 };
+        }
+        default:
+            return { type: "daily" };
+    }
+}
+
+function repeatSummary(rule) {
+    switch (rule.type) {
+        case "weekdays": {
+            const key = rule.days.join();
+            if (key === "1,2,3,4,5") return "Weekdays";
+            if (key === "0,6") return "Weekends";
+            const order = settings.weekStart === "mon" ? [1, 2, 3, 4, 5, 6, 0] : [0, 1, 2, 3, 4, 5, 6];
+            return order.filter(d => rule.days.includes(d)).map(d => WEEKDAY_SHORT[d]).join(", ");
+        }
+        case "weekly":
+            return rule.count === 1 ? "Once a week" : `${rule.count} times a week`;
+        case "interval":
+            return `Every ${rule.every} days`;
+        case "monthly":
+            return rule.mode === "first"
+                ? `First ${WEEKDAY_LONG[rule.weekday]} of the month`
+                : `Monthly on the ${ordinal(rule.day)}`;
+        default:
+            return "Every day";
+    }
+}
+
+// Is `key` one of the fixed due dates for a weekdays / monthly rule?
+function ruleDue(rule, key) {
+    const [y, m, d] = key.split("-").map(Number);
+    const dow = new Date(y, m - 1, d).getDay();
+
+    if (rule.type === "weekdays") return rule.days.includes(dow);
+    if (rule.type !== "monthly") return true;
+    if (rule.mode === "first") return d <= 7 && dow === rule.weekday;
+    return d === Math.min(rule.day, new Date(y, m, 0).getDate()); // short months use their last day
+}
+
+function longestRun(days) { // sorted, unique day keys
+    let best = 0, run = 0, prev = null;
+
+    for (const k of days) {
+        run = prev && shiftDay(prev, 1) === k ? run + 1 : 1;
+        best = Math.max(best, run);
+        prev = k;
+    }
+    return best;
+}
+
+// ----- daily -----
+function dailyInfo(h, today) {
+    const done = new Set(h.completions);
+    const doneToday = done.has(today);
+
+    let key = doneToday ? today : prevDay(today);
     let streak = 0;
-    while (days.has(key)) {
+    while (done.has(key)) {
         streak++;
         key = prevDay(key);
     }
-    return streak;
+
+    return {
+        kind: "daily", state: doneToday ? "done" : "due", inToday: true,
+        isDone: doneToday, undoDay: today, label: "", tone: doneToday ? "done" : "due",
+        nextKey: today, streak, best: longestRun(h.completions), unit: "day",
+        rate(days) {
+            let start = shiftDay(today, -(days - 1));
+            if (h.created > start) start = h.created;
+
+            let completed = 0, possible = 0;
+            for (let k = start; k <= today; k = shiftDay(k, 1)) {
+                if (done.has(k)) { completed++; possible++; }
+                else if (k !== today) possible++; // today isn't over yet
+            }
+            return { done: completed, possible };
+        },
+        core: { created: h.created, required: k => k >= h.created, done: k => done.has(k), pending: doneToday ? null : today }
+    };
+}
+
+// ----- weekdays / monthly: fixed due dates with catch-up and early -----
+function occurrenceModel(h, today) {
+    const floor = shiftDay(today, -MAX_LOOKBACK_DAYS);
+    const from = h.created > floor ? h.created : floor;
+    const dues = [];
+
+    for (const k of eachDay(from, shiftDay(today, 62))) {
+        if (ruleDue(h.repeat, k)) dues.push(k);
+    }
+
+    // Credit each completion (oldest first): the latest due date if it's still open,
+    // otherwise the next one.
+    const credit = new Map(); // due date -> day it was completed
+    let i = -1;
+
+    for (const c of h.completions) {
+        if (c < from) continue;
+        while (i + 1 < dues.length && dues[i + 1] <= c) i++;
+
+        const cur = i >= 0 ? dues[i] : null;
+        const nxt = i + 1 < dues.length ? dues[i + 1] : null;
+
+        if (cur && !credit.has(cur)) credit.set(cur, c);
+        else if (nxt && !credit.has(nxt)) credit.set(nxt, c);
+    }
+
+    let ti = -1;
+    while (ti + 1 < dues.length && dues[ti + 1] <= today) ti++;
+
+    const cur = ti >= 0 ? dues[ti] : null;
+    return {
+        dues, credit, duesSet: new Set(dues), ti, cur,
+        nxt: ti + 1 < dues.length ? dues[ti + 1] : null,
+        pending: cur && !credit.has(cur) ? cur : null // open: not done, but can still be caught up
+    };
+}
+
+function occurrenceInfo(h, today) {
+    const m = occurrenceModel(h, today);
+    const { dues, credit, cur, nxt, ti } = m;
+    const doneToday = h.completions.includes(today);
+
+    let state, target;
+    if (cur === today) { state = credit.has(cur) ? "done" : "due"; target = cur; }
+    else if (cur && !credit.has(cur)) { state = "overdue"; target = cur; }
+    else if (nxt && credit.has(nxt)) { state = "early"; target = nxt; }
+    else { state = "upcoming"; target = nxt; }
+
+    let creditedFor = null; // which due date did today's check-off count for?
+    for (const [due, c] of credit) if (c === today) creditedFor = due;
+
+    let label, tone = "done";
+    if (creditedFor && creditedFor < today) label = `Caught up for ${pastWhen(creditedFor, today)}`;
+    else if (creditedFor && creditedFor > today) label = `Done early for ${futureWhen(creditedFor, today)}`;
+    else if (state === "done") {
+        const c = credit.get(cur);
+        label = c === today ? "Done" : `Done early on ${shortDay(c)}`;
+    }
+    else if (state === "early") label = `Done early for ${futureWhen(nxt, today)}`;
+    else if (state === "due") { label = "Due today"; tone = "due"; }
+    else if (state === "overdue") { label = `Overdue, due ${pastWhen(cur, today)}`; tone = "overdue"; }
+    else {
+        tone = "muted";
+        if (!nxt) label = "Nothing scheduled";
+        else {
+            const n = diffDays(today, nxt);
+            label = n === 1 ? "Due tomorrow" : n < 7 ? `Due ${shortDay(nxt)}, in ${n} days` : `Due ${shortDate(nxt)}`;
+        }
+    }
+
+    const isDone = doneToday || state === "done" || state === "early";
+    const undoDay = doneToday ? today : (isDone ? credit.get(target) ?? null : null);
+
+    // Streak = due dates done in a row. A still-open due date doesn't break it yet.
+    let j = ti;
+    if (j >= 0 && !credit.has(dues[j])) j--;
+    let streak = 0;
+    while (j >= 0 && credit.has(dues[j])) { streak++; j--; }
+    if (nxt && credit.has(nxt)) streak++;
+
+    let best = 0, run = 0;
+    for (const d of dues) {
+        if (credit.has(d)) { run++; best = Math.max(best, run); } else run = 0;
+    }
+
+    return {
+        kind: h.repeat.type, state, label, tone, isDone, undoDay,
+        inToday: state === "due" || state === "overdue" || state === "done" || doneToday,
+        nextKey: (state === "upcoming" || state === "early") ? (nxt ?? today) : (cur ?? today),
+        streak, best, unit: h.repeat.type === "monthly" ? "month" : "day", model: m,
+        rate(days) {
+            const start = shiftDay(today, -(days - 1));
+            let completed = 0, possible = 0;
+
+            for (const d of dues) {
+                if (d < start || d > today) continue;
+                if (credit.has(d)) { completed++; possible++; }
+                else if (d !== m.pending) possible++; // the open one isn't a miss yet
+            }
+            return { done: completed, possible };
+        },
+        core: { created: h.created, required: k => m.duesSet.has(k), done: k => credit.has(k), pending: m.pending }
+    };
+}
+
+// ----- X times per week -----
+function weeklyInfo(h, today) {
+    const X = h.repeat.count;
+    const counts = new Map();
+    for (const c of h.completions) {
+        const w = weekStartKey(c);
+        counts.set(w, (counts.get(w) || 0) + 1);
+    }
+
+    const wk = weekStartKey(today);
+    const createdWeek = weekStartKey(h.created);
+    const floorWeek = weekStartKey(shiftDay(today, -MAX_LOOKBACK_DAYS));
+    const firstWeek = createdWeek > floorWeek ? createdWeek : floorWeek;
+    const count = counts.get(wk) || 0;
+    const met = count >= X;
+    const doneToday = h.completions.includes(today);
+
+    // Weeks in a row that hit the target. An unfinished current week doesn't break it yet.
+    let streak = met ? 1 : 0;
+    for (let w = shiftDay(wk, -7); w >= firstWeek && (counts.get(w) || 0) >= X; w = shiftDay(w, -7)) streak++;
+
+    let best = 0, run = 0;
+    for (let w = firstWeek; w <= wk; w = shiftDay(w, 7)) {
+        if ((counts.get(w) || 0) >= X) { run++; best = Math.max(best, run); } else run = 0;
+    }
+
+    return {
+        kind: "weekly", state: doneToday ? "done" : met ? "met" : "due",
+        inToday: !met || doneToday, isDone: doneToday || met,
+        undoDay: doneToday ? today : (met ? h.completions.filter(c => c >= wk).pop() ?? null : null),
+        label: met && !doneToday ? `Done for the week, ${count}/${X}` : `${count}/${X} this week`,
+        tone: met || doneToday ? "done" : "due",
+        nextKey: met ? shiftDay(wk, 7) : today,
+        streak, best, unit: "week",
+        rate(days) {
+            const start = shiftDay(today, -(days - 1));
+            const first = weekStartKey(start > h.created ? start : h.created);
+            let completed = 0, possible = 0;
+
+            for (let w = first; w <= wk; w = shiftDay(w, 7)) {
+                const n = counts.get(w) || 0;
+                if (n < X && (w === wk || w === createdWeek)) continue; // still open, or a partial first week
+                completed += Math.min(n, X);
+                possible += X;
+            }
+            return { done: completed, possible };
+        },
+        core: null
+    };
+}
+
+// ----- every N days (rolling from the last completion) -----
+function intervalInfo(h, today) {
+    const N = h.repeat.every;
+    const events = [];
+    let due = h.created;
+
+    for (const c of h.completions) {
+        if (c < h.created) continue;
+        events.push({ due, ok: events.length === 0 || c <= due }); // the first one starts the chain
+        due = shiftDay(c, N);
+    }
+
+    const doneToday = h.completions.includes(today);
+    const late = diffDays(due, today); // > 0 means overdue by that many days
+
+    let streak = 0;
+    if (late <= 0) for (let i = events.length - 1; i >= 0 && events[i].ok; i--) streak++;
+
+    let best = 0, run = 0;
+    for (const e of events) {
+        if (e.ok) { run++; best = Math.max(best, run); } else run = 0;
+    }
+
+    let state, label, tone;
+    if (doneToday) { state = "done"; tone = "done"; label = `Next due in ${plural(N, "day")}`; }
+    else if (late > 0) { state = "overdue"; tone = "overdue"; label = `Overdue by ${plural(late, "day")}`; }
+    else if (late === 0) { state = "due"; tone = "due"; label = "Due today"; }
+    else {
+        state = "upcoming"; tone = "muted";
+        label = late === -1 ? "Due tomorrow" : `Due in ${-late} days`;
+    }
+
+    return {
+        kind: "interval", state, label, tone,
+        inToday: state !== "upcoming", isDone: doneToday, undoDay: today,
+        nextKey: due, streak, best, unit: "time",
+        rate(days) {
+            const start = shiftDay(today, -(days - 1));
+            let completed = 0, possible = 0;
+
+            for (const e of events) {
+                if (e.due >= start && e.due <= today) { possible++; if (e.ok) completed++; }
+            }
+            if (due >= start && due < today) possible++; // currently overdue counts as a miss
+            return { done: completed, possible };
+        },
+        core: null
+    };
+}
+
+// ----- shared entry point (memoized per habit, per day) -----
+const infoCache = new WeakMap();
+
+function computeInfo(h, today) {
+    switch (h.repeat?.type) {
+        case "weekdays":
+        case "monthly": return occurrenceInfo(h, today);
+        case "weekly": return weeklyInfo(h, today);
+        case "interval": return intervalInfo(h, today);
+        default: return dailyInfo(h, today);
+    }
+}
+
+function scheduleInfo(h) {
+    const today = dayKey();
+    const hit = infoCache.get(h);
+
+    if (hit && hit.completions === h.completions && hit.len === h.completions.length &&
+        hit.repeat === h.repeat && hit.created === h.created &&
+        hit.today === today && hit.weekStart === settings.weekStart) {
+        return hit.info;
+    }
+
+    const info = computeInfo(h, today);
+    infoCache.set(h, {
+        completions: h.completions, len: h.completions.length, repeat: h.repeat,
+        created: h.created, today, weekStart: settings.weekStart, info
+    });
+    return info;
+}
+
+function getStreak(habit) {
+    return scheduleInfo(habit).streak;
+}
+
+function streakText(h) {
+    const { streak, unit } = scheduleInfo(h);
+    if (!streak) return "No active streak";
+    return unit === "time" ? `${streak} in a row` : `${streak} ${unit} streak`;
 }
 
 /* ==========================================================
@@ -247,56 +653,47 @@ function fmtDate(key, opts = { month: "short", day: "numeric", year: "numeric" }
 }
 
 function bestStreak(habit) {
-    let best = 0, run = 0, prev = null;
-
-    for (const key of habit.completions) {   // sorted + unique
-        run = prev && shiftDay(prev, 1) === key ? run + 1 : 1;
-        best = Math.max(best, run);
-        prev = key;
-    }
-    return best;
+    return scheduleInfo(habit).best;
 }
 
-// Completed / possible days over the last `days` days. Counting starts at the habit's
-// creation date, and today only counts once it's done (the day isn't over yet).
+// Completed / possible over the last `days` days (see each schedule's rules above)
 function habitRate(habit, days) {
-    const today = dayKey();
-    const done = new Set(habit.completions);
-    let start = shiftDay(today, -(days - 1));
-    if (habit.created > start) start = habit.created;
-
-    let completed = 0, possible = 0;
-    for (let k = start; k <= today; k = shiftDay(k, 1)) {
-        if (done.has(k)) { completed++; possible++; }
-        else if (k !== today) possible++;
-    }
-    return { done: completed, possible };
+    return scheduleInfo(habit).rate(days);
 }
 
-// Consecutive days on which every Tier 1 habit (that existed that day) was done
+// Consecutive days on which every Tier 1 habit due that day was done. Weekly and
+// every-N-days habits have no fixed due day, so they sit out of this one.
 function coreStats() {
-    const tier1 = activeTasks()
-        .filter(h => h.tier === 1)
-        .map(h => ({ created: h.created, done: new Set(h.completions) }));
+    const tier1 = activeTasks().filter(h => h.tier === 1);
     if (!tier1.length) return null;
+
+    const parts = tier1.map(h => scheduleInfo(h).core).filter(Boolean);
+    const skipped = tier1.length - parts.length;
+    if (!parts.length) return { current: 0, best: 0, skipped, empty: true };
 
     const today = dayKey();
     const floor = shiftDay(today, -MAX_LOOKBACK_DAYS);
-    let start = tier1.map(h => h.created).sort()[0];
+    let start = parts.map(p => p.created).sort()[0];
     if (start < floor) start = floor;
 
     let run = 0, best = 0;
-    for (let k = start; k <= today; k = shiftDay(k, 1)) {
-        const required = tier1.filter(h => h.created <= k);
+    for (const k of eachDay(start, today)) {
+        let anyDue = false, allDone = true, open = false;
 
-        if (required.length && required.every(h => h.done.has(k))) {
-            run++;
-            best = Math.max(best, run);
-        } else if (k !== today) {
-            run = 0;   // an unfinished today doesn't break the streak yet
+        for (const p of parts) {
+            if (!p.required(k)) continue;
+            anyDue = true;
+            if (!p.done(k)) {
+                allDone = false;
+                if (p.pending === k) open = true; // can still be done / caught up
+            }
         }
+
+        if (!anyDue) continue; // nothing due that day: neither breaks nor extends
+        if (allDone) { run++; best = Math.max(best, run); }
+        else if (!open) run = 0;
     }
-    return { current: run, best };
+    return { current: run, best, skipped, empty: false };
 }
 
 // GitHub-style grid: one column per week, one row per weekday
@@ -307,6 +704,8 @@ function heatmap(habit) {
     const offset = settings.weekStart === "mon" ? (now.getDay() + 6) % 7 : now.getDay();
     const start = new Date(ty, tm - 1, td - offset - (HEATMAP_WEEKS - 1) * 7);
     const done = new Set(habit.completions);
+    const info = scheduleInfo(habit);
+    const model = info.model;
 
     let cells = "", months = "", lastMonth = -1, lastLabel = -10, inRange = 0;
 
@@ -316,7 +715,12 @@ function heatmap(habit) {
             const key = dayKey(date);
             const isDone = done.has(key);
 
-            let cls = key > today ? "future" : isDone ? "done" : key < habit.created ? "before" : "miss";
+            let cls;
+            if (key > today) cls = "future";
+            else if (isDone) cls = "done";
+            else if (key < habit.created) cls = "before";
+            else if (info.kind === "daily" || (model && model.duesSet.has(key) && !model.credit.has(key))) cls = "miss";
+            else cls = "off"; // nothing was due that day
             if (key === today) cls += " today";
             if (isDone) inRange++;
 
@@ -351,13 +755,18 @@ function renderStats() {
     const habits = activeTasks().sort(byOrder);
     const core = coreStats();
 
-    const coreHtml = core
-        ? `<div class="stat-grid two">
+    let coreHtml;
+    if (!core) {
+        coreHtml = `<p class="hint">Add a Tier 1 habit to start a core streak.</p>`;
+    } else if (core.empty) {
+        coreHtml = `<p class="hint">Weekly and every-N-days habits can't be part of the core streak. Add a daily, weekday, or monthly Tier 1 habit.</p>`;
+    } else {
+        coreHtml = `<div class="stat-grid two">
                ${stat(core.current, "Current core streak")}
                ${stat(core.best, "Best core streak")}
            </div>
-           <p class="hint">A day counts when every Tier 1 habit is done.</p>`
-        : `<p class="hint">Add a Tier 1 habit to start a core streak.</p>`;
+           <p class="hint">A day counts when every Tier 1 habit due that day is done.${core.skipped ? " Weekly and every-N-days habits are left out." : ""}</p>`;
+    }
 
     const tierHtml = TIERS.map(t => {
         const group = habits.filter(h => h.tier === t);
@@ -387,9 +796,20 @@ function renderStats() {
         </section>`;
 }
 
+const RATE_HINTS = {
+    daily: "Rates only count days since the habit was created.",
+    weekly: "Rates compare completions with your weekly target. Streaks count weeks in a row that hit it.",
+    interval: "Rates count due dates since the habit was created. Streaks count on-time completions in a row.",
+    fixed: "Rates count due dates since the habit was created. Streaks count due dates in a row, so days with nothing due don't break them."
+};
+
 function openDetail(id) {
     const habit = find(id);
     if (!habit) return;
+
+    const info = scheduleInfo(habit);
+    const unitSuffix = { week: " (weeks)", month: " (months)" }[info.unit] ?? "";
+    const hint = RATE_HINTS[info.kind] ?? RATE_HINTS.fixed;
 
     const rates = [7, 30, 90].map(days => {
         const r = habitRate(habit, days);
@@ -398,17 +818,19 @@ function openDetail(id) {
 
     $("detailTitle").textContent = habit.name;
     $("detailMeta").textContent =
-        `Tier ${habit.tier}${habit.scheduled ? `, ${habit.scheduled}` : ""}. Tracking since ${fmtDate(habit.created)}.`;
+        `Tier ${habit.tier}, ${repeatSummary(habit.repeat)}${habit.scheduled ? `, ${habit.scheduled}` : ""}. ` +
+        `Tracking since ${fmtDate(habit.created)}.`;
 
     $("detailBody").innerHTML = `
+        ${info.kind === "daily" ? "" : `<p class="detail-status"><span class="status-pill" data-tone="${info.tone}">${esc(info.label)}</span></p>`}
         <div class="stat-grid">
-            ${stat(getStreak(habit), "Current streak")}
-            ${stat(bestStreak(habit), "Best streak")}
+            ${stat(info.streak, "Current streak" + unitSuffix)}
+            ${stat(info.best, "Best streak" + unitSuffix)}
             ${stat(habit.completions.length, "Completions")}
         </div>
         <h3>Completion rate</h3>
         <div class="stat-grid">${rates}</div>
-        <p class="hint">Rates only count days since the habit was created.</p>
+        <p class="hint">${hint}</p>
         <h3>Heatmap</h3>
         ${heatmap(habit)}`;
 
@@ -423,25 +845,45 @@ function commit() {
     render();
 }
 
+// Tier progress only counts habits that are due today (or overdue and still catch-up-able),
+// plus any habit already checked off today.
 function tierStats(tier) {
-    const group = activeTasks().filter(h => h.tier === tier);
-    return { total: group.length, done: group.filter(isDoneToday).length };
+    const group = activeTasks().filter(h => h.tier === tier && scheduleInfo(h).inToday);
+    return { total: group.length, done: group.filter(h => scheduleInfo(h).isDone).length };
 }
 
 function toggleToday(id) {
     const habit = find(id);
     if (!habit) return;
 
+    const info = scheduleInfo(habit);
     const before = tierStats(habit.tier);
-
     const t = dayKey();
-    habit.completions = habit.completions.includes(t)
-        ? habit.completions.filter(d => d !== t)
-        : [...habit.completions, t].sort();
+    let notice = null;
+
+    if (info.isDone) {
+        // Undo: remove the completion that counted (may be an earlier "do early" day)
+        const day = info.undoDay ?? t;
+        habit.completions = habit.completions.filter(d => d !== day);
+    } else {
+        if (!habit.completions.includes(t)) habit.completions = [...habit.completions, t].sort();
+
+        if (info.state === "overdue" && info.kind !== "interval") notice = `Caught up on “${habit.name}”`;
+        else if (!info.inToday) notice = `Done early: “${habit.name}”`;
+    }
 
     const after = tierStats(habit.tier);
-
     commit();
+
+    if (notice) {
+        showToast(notice, {
+            label: "Undo",
+            run: () => {
+                habit.completions = habit.completions.filter(d => d !== t);
+                commit();
+            }
+        });
+    }
 
     if (after.total > 0 && after.done === after.total && before.done < before.total) {
         celebrate(habit.tier);
@@ -603,27 +1045,43 @@ function renderTiers() {
     });
 }
 
+function scheduleLine(h, info) {
+    if (info.kind === "daily") return "";
+
+    return `
+        <div class="schedule-line">
+            <span class="info">${icon("repeat")} ${esc(repeatSummary(h.repeat))}</span>
+            <span class="status-pill" data-tone="${info.tone}">${esc(info.label)}</span>
+        </div>`;
+}
+
 function details(h) {
-    const streak = getStreak(h);
+    const info = scheduleInfo(h);
 
     return `
         <div class="habit-details">
             <div class="info">${icon("sparkles")} Tier ${h.tier}</div>
-            <div class="info">${icon(streak ? "flame" : "snowflake")}
-                ${streak ? `${streak} day streak` : "No active streak"}</div>
+            <div class="info">${icon(info.streak ? "flame" : "snowflake")} ${streakText(h)}</div>
             <div class="info">${icon("clock")} ${esc(h.scheduled || "No time set")}</div>
             <div class="info">${icon("list-todo")} ${h.completions.length} completions</div>
-        </div>`;
+        </div>
+        ${scheduleLine(h, info)}`;
 }
 
 const nameButton = h =>
     `<button class="habit-name" data-action="detail" title="Show stats">${esc(h.name)}</button>`;
 
-const completeButton = done => `
-    <button class="complete-btn" data-action="toggle"
-        aria-label="${done ? "Mark incomplete" : "Mark complete"}">
-        ${icon(done ? "circle-check" : "circle")}
+const completeButton = info => {
+    const label = info.isDone ? "Mark incomplete"
+        : info.state === "overdue" ? "Complete (catch up)"
+        : info.inToday ? "Mark complete"
+        : "Do early";
+
+    return `
+    <button class="complete-btn" data-action="toggle" title="${label}" aria-label="${label}">
+        ${icon(info.isDone ? "circle-check" : "circle")}
     </button>`;
+};
 
 const editArchiveButtons = () => `
     <button class="edit-btn" data-action="edit" title="Edit habit" aria-label="Edit habit">
@@ -633,8 +1091,8 @@ const editArchiveButtons = () => `
         ${icon("archive")}
     </button>`;
 
-const actions = done => `
-    <div class="habit-buttons">${completeButton(done)}${editArchiveButtons()}</div>`;
+const actions = info => `
+    <div class="habit-buttons">${completeButton(info)}${editArchiveButtons()}</div>`;
 
 // Editable notes, shared by Standard and Focus views
 function notesPanel(h) {
@@ -674,31 +1132,42 @@ function weekStrip(h, week) {
 }
 
 function standardCard(h, week) {
-    const done = isDoneToday(h);
+    const info = scheduleInfo(h);
 
     return `
-        <div class="habit${done ? " completed" : ""}" data-id="${esc(h.id)}">
+        <div class="habit${info.isDone ? " completed" : ""}" data-id="${esc(h.id)}">
             <h3>${nameButton(h)}</h3>
             ${details(h)}
             ${weekStrip(h, week)}
             ${notesPanel(h)}
-            ${actions(done)}
+            ${actions(info)}
         </div>`;
 }
 
 function compactCard(h) {
-    const done = isDoneToday(h);
+    const info = scheduleInfo(h);
+    const pill = info.kind === "daily"
+        ? ""
+        : `<span class="status-pill" data-tone="${info.tone}">${esc(info.label)}</span>`;
 
     return `
-        <div class="habit compact-habit${done ? " completed" : ""}" data-id="${esc(h.id)}">
-            ${completeButton(done)}
-            <h3>${nameButton(h)}</h3>
+        <div class="habit compact-habit${info.isDone ? " completed" : ""}" data-id="${esc(h.id)}">
+            ${completeButton(info)}
+            <div class="compact-main">
+                <h3>${nameButton(h)}</h3>
+                ${pill}
+            </div>
             <div class="habit-buttons">${editArchiveButtons()}</div>
         </div>`;
 }
 
 function focusOrder() {
-    const active = shownTasks().filter(h => !isDoneToday(h)).sort(byOrder);
+    const active = shownTasks()
+        .filter(h => {
+            const info = scheduleInfo(h);
+            return info.inToday && !info.isDone;
+        })
+        .sort(byOrder);
     const activeIds = new Set(active.map(h => h.id));
 
     skipped = skipped.filter(id => activeIds.has(id));
@@ -737,6 +1206,7 @@ function render() {
     );
 
     const list = $("habitList");
+    const shown = shownTasks();
 
     if (activeTasks().length === 0) {
         list.innerHTML = empty(tasks.length
@@ -745,30 +1215,47 @@ function render() {
         return;
     }
 
-    if (shownTasks().length === 0) {
+    if (shown.length === 0) {
         list.innerHTML = empty("Bad-day mode shows Tier 1 habits only, and you don't have any yet.");
         return;
     }
 
+    const todays = shown.filter(h => scheduleInfo(h).inToday);
+
     if (currentView === "focus") {
         const [next] = focusOrder();
-        list.innerHTML = next ? focusCard(next) : empty("<h2>🎉 All habits complete!</h2>");
+        list.innerHTML = next
+            ? focusCard(next)
+            : empty(todays.length ? "<h2>🎉 All habits complete!</h2>" : "<h2>Nothing due today 🎉</h2>");
         return;
     }
 
-    const visible = shownTasks()
-        .filter(h => !(settings.hideCompleted && isDoneToday(h)))
+    const later = shown
+        .filter(h => !scheduleInfo(h).inToday)
+        .sort((a, b) => scheduleInfo(a).nextKey.localeCompare(scheduleInfo(b).nextKey) || byOrder(a, b));
+
+    const visible = todays
+        .filter(h => !(settings.hideCompleted && scheduleInfo(h).isDone))
         .sort(byOrder);
 
-    if (visible.length === 0) {
-        list.innerHTML = empty("🎉 All done for today!");
-        return;
+    const week = weekDays();
+    const card = h => (currentView === "compact" ? compactCard(h) : standardCard(h, week));
+
+    let html = visible.length
+        ? visible.map(card).join("")
+        : empty(todays.length ? "🎉 All done for today!" : "Nothing due today 🎉");
+
+    // Habits that aren't due today live in a collapsed section. Each still has a check
+    // button: tapping it does the next one early.
+    if (later.length) {
+        html += `
+            <details class="not-today"${notTodayOpen ? " open" : ""}>
+                <summary><span>Not today</span><span class="count">${later.length}</span></summary>
+                ${later.map(card).join("")}
+            </details>`;
     }
 
-    const week = weekDays();
-    list.innerHTML = visible
-        .map(h => (currentView === "compact" ? compactCard(h) : standardCard(h, week)))
-        .join("");
+    list.innerHTML = html;
 }
 
 /* ==========================================================
@@ -943,9 +1430,49 @@ function applyTheme(name) {
 /* ==========================================================
    Dialogs
    ========================================================== */
+function syncRepeatFields() {
+    const type = $("habitRepeat").value;
+    const mode = $("monthlyMode").value;
+
+    $("repeatWeekdays").hidden = type !== "weekdays";
+    $("repeatWeekly").hidden = type !== "weekly";
+    $("repeatInterval").hidden = type !== "interval";
+    $("repeatMonthly").hidden = type !== "monthly";
+    $("monthlyDayField").hidden = mode !== "date";
+    $("monthlyWeekdayField").hidden = mode !== "first";
+
+    // Disabled fields are skipped by form validation, so hidden ones never block saving
+    $("repeatCount").disabled = type !== "weekly";
+    $("repeatEvery").disabled = type !== "interval";
+    $("monthlyDay").disabled = type !== "monthly" || mode !== "date";
+    $("monthlyWeekday").disabled = type !== "monthly" || mode !== "first";
+    $("repeatError").textContent = "";
+}
+
+function readRepeat() {
+    switch ($("habitRepeat").value) {
+        case "weekdays":
+            return {
+                type: "weekdays",
+                days: [...document.querySelectorAll("#weekdayChips input:checked")].map(cb => Number(cb.value))
+            };
+        case "weekly":
+            return { type: "weekly", count: Number($("repeatCount").value) };
+        case "interval":
+            return { type: "interval", every: Number($("repeatEvery").value) };
+        case "monthly":
+            return $("monthlyMode").value === "first"
+                ? { type: "monthly", mode: "first", weekday: Number($("monthlyWeekday").value) }
+                : { type: "monthly", mode: "date", day: Number($("monthlyDay").value) };
+        default:
+            return { type: "daily" };
+    }
+}
+
 function openHabitDialog(id = null) {
     editingId = id;
     const habit = id ? find(id) : null;
+    const rule = habit?.repeat ?? { type: "daily" };
 
     $("habitDialogTitle").textContent = habit ? "Edit Habit" : "Add Habit";
     $("habitSubmitBtn").textContent = habit ? "Save changes" : "Add habit";
@@ -953,6 +1480,21 @@ function openHabitDialog(id = null) {
     $("habitTier").value = habit?.tier ?? "";
     $("habitTime").value = habit?.scheduled ?? "";
 
+    $("habitRepeat").value = rule.type;
+    $("repeatCount").value = rule.type === "weekly" ? rule.count : 3;
+    $("repeatEvery").value = rule.type === "interval" ? rule.every : 3;
+    $("monthlyMode").value = rule.type === "monthly" ? rule.mode : "date";
+    $("monthlyDay").value = rule.type === "monthly" && rule.mode === "date" ? rule.day : 1;
+    $("monthlyWeekday").value = rule.type === "monthly" && rule.mode === "first" ? rule.weekday : 0;
+
+    const order = settings.weekStart === "mon" ? [1, 2, 3, 4, 5, 6, 0] : [0, 1, 2, 3, 4, 5, 6];
+    $("weekdayChips").innerHTML = order.map(d => `
+        <label class="chip">
+            <input type="checkbox" value="${d}"${rule.type === "weekdays" && rule.days.includes(d) ? " checked" : ""}>
+            <span>${WEEKDAY_SHORT[d]}</span>
+        </label>`).join("");
+
+    syncRepeatFields();
     $("habitDialog").showModal();
 }
 
@@ -965,10 +1507,17 @@ function submitHabitForm(event) {
         return;
     }
 
+    const repeat = readRepeat();
+    if (repeat.type === "weekdays" && repeat.days.length === 0) {
+        $("repeatError").textContent = "Pick at least one day.";
+        return;
+    }
+
     const data = {
         name,
         tier: Number($("habitTier").value),
-        scheduled: $("habitTime").value
+        scheduled: $("habitTime").value,
+        repeat: normalizeSchedule(repeat)
     };
 
     if (editingId && find(editingId)) {
@@ -1014,6 +1563,10 @@ function bindEvents() {
 
     // Remember which notes panels are open ("toggle" doesn't bubble, so capture)
     list.addEventListener("toggle", e => {
+        if (e.target.matches("details.not-today")) {
+            notTodayOpen = e.target.open;
+            return;
+        }
         if (!e.target.matches("details.notes")) return;
         const id = e.target.closest("[data-id]")?.dataset.id;
         if (!id) return;
@@ -1128,6 +1681,10 @@ function bindEvents() {
         alert("To install: on iPhone or iPad, tap Share, then Add to Home Screen. " +
               "On Android or desktop Chrome, open the browser menu and choose Install app.");
     });
+
+    // Repeat options in the add/edit dialog
+    $("habitRepeat").addEventListener("change", syncRepeatFields);
+    $("monthlyMode").addEventListener("change", syncRepeatFields);
 
     // Stats dialog + per-habit detail sheet
     $("statsBtn").addEventListener("click", () => {
