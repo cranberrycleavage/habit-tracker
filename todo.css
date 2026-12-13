@@ -56,7 +56,7 @@ html:not([data-app="todo"]) #todoApp {
     background: transparent;
 }
 
-.pager-dot:hover {
+.pager-dot:active {
     background: var(--field);
 }
 
@@ -100,7 +100,7 @@ html:not([data-app="todo"]) #todoApp {
     text-overflow: ellipsis;
 }
 
-button.crumb:hover {
+button.crumb:active {
     background: var(--field);
     color: var(--text);
 }
@@ -181,8 +181,9 @@ button.crumb:hover {
     text-align: left;
 }
 
-.todo-open:hover {
+.todo-open:active {
     background: none;
+    opacity: .65;
 }
 
 .todo-title-row {
@@ -214,10 +215,6 @@ button.crumb:hover {
     display: block;
 }
 
-.todo-card:hover {
-    border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
-}
-
 /* ---------- STEPS ---------- */
 
 .step-list {
@@ -243,7 +240,7 @@ button.crumb:hover {
     color: var(--text);
 }
 
-.step-check:hover {
+.step-check:active {
     background: transparent;
 }
 
@@ -255,11 +252,12 @@ button.crumb:hover {
     height: 26px;
     border: 2px solid var(--icon);
     border-radius: 50%;
-    transition: background .15s, border-color .15s;
+    transition: background .15s, border-color .15s, transform .15s;
 }
 
-.step-check:hover .box {
+.step-check:active .box {
     border-color: var(--success);
+    transform: scale(.88);
 }
 
 .step-check .box .icon {
@@ -294,10 +292,9 @@ button.crumb:hover {
     overflow-wrap: anywhere;
 }
 
-.step-text:hover {
+.step-text:active {
     background: none;
-    text-decoration: underline;
-    text-underline-offset: 3px;
+    opacity: .6;
 }
 
 .step-text small {
@@ -364,7 +361,7 @@ button.crumb:hover {
     gap: 8px;
 }
 
-.btn-danger:hover {
+.btn-danger:active {
     background: var(--field);
 }
 
@@ -472,7 +469,7 @@ button.crumb:hover {
     color: var(--text);
 }
 
-.activate-btn:hover {
+.activate-btn:active {
     background: transparent;
 }
 
@@ -494,7 +491,7 @@ button.crumb:hover {
     margin-left: 1px;
 }
 
-.activate-btn:hover .box {
+.activate-btn:active .box {
     background: var(--primary);
     border-color: transparent;
     color: var(--on-primary);
@@ -533,7 +530,7 @@ button.crumb:hover {
     margin-bottom: 0;
 }
 
-button.slot:hover {
+button.slot:active {
     background: var(--border);
 }
 
@@ -558,7 +555,7 @@ button.slot:hover {
     color: var(--on-success);
 }
 
-.finish-btn:hover {
+.finish-btn:active {
     background: var(--success-hover);
 }
 
