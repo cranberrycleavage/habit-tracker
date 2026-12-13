@@ -16,8 +16,12 @@ const WEEKDAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const WEEKDAY_LONG = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const VIEWS = ["standard", "compact", "focus"];
 const TIERS = [1, 2, 3, 4, 5];
+// Flavor text for the tier filter. Edit these to taste.
+const TIER_FLAVOR = { 1: "Bad day", 2: "Low energy", 3: "Normal day", 4: "Good day", 5: "Full send" };
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_RE = /^\d{2}:\d{2}$/;
+const MAX_TAGS = 10;         // per habit
+const MAX_TAG_LEN = 30;
 
 const $ = id => document.getElementById(id);
 
@@ -27,6 +31,9 @@ const esc = value =>
     })[c]);
 
 const ICONS = {
+    shuffle: `<path d="m18 14 4 4-4 4"/><path d="m18 2 4 4-4 4"/><path d="M2 18h1.973a4 4 0 0 0 3.3-1.7l5.454-8.6a4 4 0 0 1 3.3-1.7H22"/><path d="M2 6h1.972a4 4 0 0 1 3.6 2.2"/><path d="M22 18h-6.041a4 4 0 0 1-3.3-1.8l-.359-.45"/>`,
+    search: `<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>`,
+    x: `<path d="M18 6 6 18"/><path d="m6 6 12 12"/>`,
     check: `<path d="M20 6 9 17l-5-5"/>`,
     "circle-check": `<circle cx="12" cy="12" r="10"/><path d="m16 9-5.5 5.5L8 12"/>`,
     circle: `<circle cx="12" cy="12" r="10"/>`,
@@ -115,6 +122,38 @@ function weekStartKey(key) {
 /* ==========================================================
    Data model
    ========================================================== */
+// Tags are free text. "Social" and "social" count as the same tag; the first spelling wins.
+const tagKey = tag => tag.toLocaleLowerCase();
+
+function cleanTags(raw) {
+    const list = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(",") : [];
+    const seen = new Set();
+    const out = [];
+
+    for (const item of list) {
+        const tag = String(item ?? "").replace(/[\s,]+/g, " ").trim().slice(0, MAX_TAG_LEN).trim();
+        if (!tag || seen.has(tagKey(tag))) continue;
+        seen.add(tagKey(tag));
+        out.push(tag);
+        if (out.length >= MAX_TAGS) break;
+    }
+    return out;
+}
+
+// [[key, { name, count }], ...] sorted A-Z, for the habits in `list`
+function tagCounts(list = activeTasks()) {
+    const map = new Map();
+
+    list.forEach(h => h.tags.forEach(tag => {
+        const entry = map.get(tagKey(tag));
+        if (entry) entry.count++;
+        else map.set(tagKey(tag), { name: tag, count: 1 });
+    }));
+
+    return [...map.entries()].sort((a, b) =>
+        a[1].name.localeCompare(b[1].name, undefined, { sensitivity: "base" }));
+}
+
 function normalizeHabit(raw) {
     const tier = Math.round(Number(raw?.tier));
     const rawDays = Array.isArray(raw?.completions) ? raw.completions : [];
@@ -133,6 +172,7 @@ function normalizeHabit(raw) {
         tier: TIERS.includes(tier) ? tier : 1,
         scheduled: TIME_RE.test(raw?.scheduled) ? raw.scheduled : "",
         notes: typeof raw?.notes === "string" ? raw.notes : "",
+        tags: cleanTags(raw?.tags),
         archived: raw?.archived === true,
         repeat: normalizeSchedule(raw?.repeat),
         created,
@@ -189,9 +229,15 @@ function saveTasks() {
 let tasks = [];
 let currentView = "standard";
 let skipped = [];            // Focus view: ids skipped this session, in skip order
+let focusPick = null;        // Focus view: habit chosen by the random button, shown first
 let editingId = null;        // Habit being edited in the dialog (null = adding)
 let today = dayKey();
 const openNotes = new Set(); // Keeps note panels open across re-renders
+let searchQuery = "";        // search box text (not saved; starts empty each visit)
+const activeTagFilters = new Set(); // selected tag keys (lowercase); a habit matches if it has any
+const focusNotes = new Map(); // Focus view: habit id -> notes panel open (true) / closed (false), as the user left it
+let scheduleFilter = "all"; // "all" | "daily" | "nondaily"
+let tagBarSig = "";          // lets the tag bar skip rebuilding (keeps its scroll position)
 
 let pendingImport = null;    // parsed import waiting for Merge / Replace
 let installPrompt = null;
@@ -202,7 +248,8 @@ let settings = {
     sort: "time",
     weekStart: "mon",
     hideCompleted: false,
-    badDay: null,            // day key the mode was switched on; auto-expires at midnight
+    tierFilter: null,        // show only this tier (null = all); auto-expires at midnight
+    tierFilterDay: null,     // day key the tier filter was chosen
     lastExport: null,
     nudgeDismissed: 0,
     firstSeen: null
@@ -217,8 +264,30 @@ const SORTS = {
 
 const byOrder = (a, b) => SORTS[settings.sort](a, b);
 const activeTasks = () => tasks.filter(h => !h.archived);
-const isBadDay = () => settings.badDay === dayKey();
-const shownTasks = () => activeTasks().filter(h => !isBadDay() || h.tier === 1);
+// Like the old "bad day" mode, a tier choice lasts until midnight, then everything shows again
+const tierFilter = () => (settings.tierFilterDay === dayKey() ? settings.tierFilter : null);
+const baseTasks = () => activeTasks().filter(h => !tierFilter() || h.tier === tierFilter());
+const filtersActive = () => searchQuery.trim() !== "" || activeTagFilters.size > 0 || scheduleFilter !== "all";
+
+// Lowercase and strip accents so "cafe" finds "Café"
+const fold = text => String(text).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase();
+
+// Search words must all appear in the habit's name or tags; any one selected tag is enough
+function matchesFilters(h) {
+    const isDaily = h.repeat.type === "daily";
+    if (scheduleFilter === "daily" && !isDaily) return false;
+    if (scheduleFilter === "nondaily" && isDaily) return false;
+
+    if (activeTagFilters.size && !h.tags.some(t => activeTagFilters.has(tagKey(t)))) return false;
+
+    const words = fold(searchQuery).split(/\s+/).filter(Boolean);
+    if (!words.length) return true;
+
+    const haystack = fold(`${h.name} ${h.tags.join(" ")}`);
+    return words.every(w => haystack.includes(w));
+}
+
+const shownTasks = () => baseTasks().filter(matchesFilters);
 
 function loadSettings() {
     try {
@@ -226,6 +295,13 @@ function loadSettings() {
     } catch (err) {
         console.error("Could not read settings:", err);
     }
+
+    if (settings.badDay === dayKey() && !settings.tierFilterDay) {
+        settings.tierFilter = 1;
+        settings.tierFilterDay = settings.badDay;
+    }
+    delete settings.badDay;
+    if (!TIERS.includes(settings.tierFilter)) settings.tierFilter = null;
 
     if (!SORTS[settings.sort]) settings.sort = "time";
     if (!["mon", "sun"].includes(settings.weekStart)) settings.weekStart = "mon";
@@ -783,7 +859,7 @@ function renderStats() {
             <div class="rate-row">
                 <div class="rate-head"><span>Tier ${t}</span><strong>${pct(sum.done, sum.possible)}</strong></div>
                 <div class="tier-progress"><div class="tier-fill" data-tier="${t}" style="width:${width}%"></div></div>
-                <span class="hint">${sum.done} of ${sum.possible} days</span>
+                <span class="hint">${sum.done} of ${sum.possible} check-ins, ${plural(group.length, "habit")}</span>
             </div>`;
     }).join("") || `<p class="hint">No habits yet.</p>`;
 
@@ -792,7 +868,9 @@ function renderStats() {
             <h3>Core streak</h3>${coreHtml}
         </section>
         <section class="stats-section">
-            <h3>Completion by tier, last ${statsRange} days</h3>${tierHtml}
+            <h3>Completion by tier, last ${statsRange} days</h3>
+            <p class="hint">A tier adds up all of its habits. Each habit contributes one check-in for every day it was due (weekly habits: one per weekly target), so 3 daily habits over 30 days make 90 check-ins, not 30. Days before a habit was created don't count.</p>
+            ${tierHtml}
         </section>`;
 }
 
@@ -803,8 +881,57 @@ const RATE_HINTS = {
     fixed: "Rates count due dates since the habit was created. Streaks count due dates in a row, so days with nothing due don't break them."
 };
 
-function openDetail(id) {
-    const habit = find(id);
+const HISTORY_PREVIEW = 10;   // completions listed before "Show all"
+let detailId = null;           // habit shown in the detail sheet
+let historyAll = false;
+
+// Past completions: add a missed day or remove a wrong one. A day earlier than the habit's
+// start date moves the start date back, so stats count it.
+function addPastCompletion(habit, day) {
+    if (!DAY_RE.test(day)) return showToast("Pick a date first");
+    if (day > dayKey()) return showToast("You can't log a future day");
+    if (habit.completions.includes(day)) return showToast(`Already logged for ${fmtDate(day)}`);
+
+    habit.completions = [...habit.completions, day].sort();
+    if (day < habit.created) habit.created = day;
+    commit();
+    renderDetail();
+    showToast(`Added ${fmtDate(day)}`);
+}
+
+function removeCompletion(habit, day) {
+    if (!confirm(`Remove the completion on ${fmtDate(day)}?`)) return;
+
+    habit.completions = habit.completions.filter(d => d !== day);
+    commit();
+    renderDetail();
+}
+
+function historyHtml(h) {
+    const t = dayKey();
+    const days = [...h.completions].reverse();
+    const shown = historyAll ? days : days.slice(0, HISTORY_PREVIEW);
+
+    const rows = shown.map(d => `
+        <li>
+            <span>${esc(fmtDate(d, { weekday: "short", month: "short", day: "numeric", year: "numeric" }))}</span>
+            <button type="button" class="history-del" data-history="delete" data-day="${d}"
+                title="Remove this completion" aria-label="Remove completion on ${esc(fmtDate(d))}">${icon("trash")}</button>
+        </li>`).join("");
+
+    return `
+        <h3>Completion history</h3>
+        <div class="history-add">
+            <label for="historyDate" class="sr-only">Date to add</label>
+            <input id="historyDate" type="date" value="${t}" max="${t}">
+            <button type="button" data-history="add">Add day</button>
+        </div>
+        ${days.length ? `<ul class="history-list">${rows}</ul>` : `<p class="hint">No completions yet.</p>`}
+        ${days.length > HISTORY_PREVIEW ? `<button type="button" class="secondary history-more" data-history="more">${historyAll ? "Show fewer" : `Show all ${days.length}`}</button>` : ""}`;
+}
+
+function renderDetail() {
+    const habit = find(detailId);
     if (!habit) return;
 
     const info = scheduleInfo(habit);
@@ -819,7 +946,8 @@ function openDetail(id) {
     $("detailTitle").textContent = habit.name;
     $("detailMeta").textContent =
         `Tier ${habit.tier}, ${repeatSummary(habit.repeat)}${habit.scheduled ? `, ${habit.scheduled}` : ""}. ` +
-        `Tracking since ${fmtDate(habit.created)}.`;
+        `Tracking since ${fmtDate(habit.created)}.` +
+        (habit.tags.length ? ` Tags: ${habit.tags.join(", ")}.` : "");
 
     $("detailBody").innerHTML = `
         ${info.kind === "daily" ? "" : `<p class="detail-status"><span class="status-pill" data-tone="${info.tone}">${esc(info.label)}</span></p>`}
@@ -832,16 +960,34 @@ function openDetail(id) {
         <div class="stat-grid">${rates}</div>
         <p class="hint">${hint}</p>
         <h3>Heatmap</h3>
-        ${heatmap(habit)}`;
+        ${heatmap(habit)}
+        ${historyHtml(habit)}`;
+}
 
+function openDetail(id) {
+    detailId = id;
+    historyAll = false;
+    renderDetail();
     $("detailDialog").showModal();
 }
 
 /* ==========================================================
    Actions
    ========================================================== */
-function commit() {
+// Draw first, save a moment later (writing the whole history to storage is slow on phones).
+// The pending save is flushed when the app is hidden or closed, so nothing is lost.
+let saveTimer = null;
+
+function flushSave() {
+    if (saveTimer === null) return;
+    clearTimeout(saveTimer);
+    saveTimer = null;
     saveTasks();
+}
+
+function commit() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => { saveTimer = null; saveTasks(); }, 400);
     render();
 }
 
@@ -891,6 +1037,7 @@ function toggleToday(id) {
 }
 
 function skipHabit(id) {
+    if (focusPick === id) focusPick = null;
     skipped = skipped.filter(s => s !== id);
     skipped.push(id);
     render();
@@ -932,8 +1079,12 @@ function deleteHabit(id) {
 }
 
 function resetAll() {
-    if (!confirm("Remove all completion history?")) return;
-    tasks.forEach(h => { h.completions = []; });
+    if (!confirm("Remove all completion history and restart every habit's statistics from today?")) return;
+    const t = dayKey();
+    tasks.forEach(h => {
+        h.completions = [];
+        h.created = t; // stats only count days since a habit was created
+    });
     $("settingsDialog").close();
     commit();
 }
@@ -1002,6 +1153,7 @@ function applyImport(mode) {
             if (match) {
                 match.completions = [...new Set([...match.completions, ...incoming.completions])].sort();
                 if (!match.notes && incoming.notes) match.notes = incoming.notes;
+                match.tags = cleanTags([...match.tags, ...incoming.tags]);
                 match.created = [match.created, incoming.created].sort()[0];
                 updated++;
             } else {
@@ -1033,7 +1185,7 @@ function buildTierSummary() {
 }
 
 function renderTiers() {
-    const badDay = isBadDay();
+    const only = tierFilter();
 
     TIERS.forEach(t => {
         const { total, done } = tierStats(t);
@@ -1041,7 +1193,7 @@ function renderTiers() {
 
         label.textContent = `Tier ${t} - ${done}/${total}`;
         $(`tier${t}Bar`).style.width = total ? `${(done / total) * 100}%` : "0%";
-        label.closest(".tier-row").hidden = badDay && t !== 1;
+        label.closest(".tier-row").hidden = only !== null && t !== only;
     });
 }
 
@@ -1055,6 +1207,13 @@ function scheduleLine(h, info) {
         </div>`;
 }
 
+// Tapping a tag on a card filters the list by it
+const tagPills = h => h.tags.length ? `
+    <div class="tag-list">${h.tags.map(t => `
+        <button type="button" class="tag-pill${activeTagFilters.has(tagKey(t)) ? " on" : ""}"
+            data-action="tag" data-tag="${esc(tagKey(t))}" title="Filter by ${esc(t)}">${esc(t)}</button>`).join("")}
+    </div>` : "";
+
 function details(h) {
     const info = scheduleInfo(h);
 
@@ -1065,7 +1224,8 @@ function details(h) {
             <div class="info">${icon("clock")} ${esc(h.scheduled || "No time set")}</div>
             <div class="info">${icon("list-todo")} ${h.completions.length} completions</div>
         </div>
-        ${scheduleLine(h, info)}`;
+        ${scheduleLine(h, info)}
+        ${tagPills(h)}`;
 }
 
 const nameButton = h =>
@@ -1095,9 +1255,14 @@ const actions = info => `
     <div class="habit-buttons">${completeButton(info)}${editArchiveButtons()}</div>`;
 
 // Editable notes, shared by Standard and Focus views
-function notesPanel(h) {
+// In Focus view a panel that has notes in it starts open (until you close it yourself)
+function notesPanel(h, inFocus = false) {
+    const open = inFocus
+        ? (focusNotes.has(h.id) ? focusNotes.get(h.id) : h.notes.trim() !== "")
+        : openNotes.has(h.id);
+
     return `
-        <details class="notes"${openNotes.has(h.id) ? " open" : ""}>
+        <details class="notes"${open ? " open" : ""}>
             <summary>${icon("notebook-pen")} Notes</summary>
             <textarea class="notes-editor" rows="4"
                 aria-label="Notes for ${esc(h.name)}"
@@ -1172,18 +1337,36 @@ function focusOrder() {
 
     skipped = skipped.filter(id => activeIds.has(id));
 
-    return [
+    const order = [
         ...active.filter(h => !skipped.includes(h.id)),
         ...skipped.map(find)
     ];
+
+    // The random pick jumps to the front until it's done, skipped, or filtered out
+    const pick = order.find(h => h.id === focusPick);
+    if (!pick) focusPick = null;
+    return pick ? [pick, ...order.filter(h => h !== pick)] : order;
 }
+
+function pickRandomHabit() {
+    const others = focusOrder().slice(1);
+    if (!others.length) return;
+
+    focusPick = others[Math.floor(Math.random() * others.length)].id;
+    render();
+}
+
+const randomButton = () => `
+    <button type="button" class="secondary random-btn" data-random>
+        ${icon("shuffle")} Pick a random habit
+    </button>`;
 
 function focusCard(h) {
     return `
         <div class="habit focus-card" data-id="${esc(h.id)}">
             <h2>${nameButton(h)}</h2>
             ${details(h)}
-            ${notesPanel(h)}
+            ${notesPanel(h, true)}
             <div class="focus-buttons">
                 <button class="skip-btn" data-action="skip" aria-label="Skip">${icon("skip")}</button>
                 <button class="complete-btn" data-action="toggle" aria-label="Complete">${icon("check")}</button>
@@ -1193,13 +1376,106 @@ function focusCard(h) {
 
 const empty = html => `<div class="habit empty">${html}</div>`;
 
+function renderFilters() {
+    const tags = tagCounts();
+    const known = new Set(tags.map(([key]) => key));
+    activeTagFilters.forEach(key => { if (!known.has(key)) activeTagFilters.delete(key); });
+
+    const bar = $("tagBar");
+    bar.hidden = tags.length === 0;
+
+    // Rebuild only when the tags themselves change, so scroll position and focus survive taps
+    const sig = JSON.stringify(tags.map(([key, t]) => [key, t.name, t.count]));
+    if (sig !== tagBarSig) {
+        tagBarSig = sig;
+        bar.innerHTML =
+            `<button type="button" class="tag-chip" data-tag-all>All</button>` +
+            tags.map(([key, t]) => `
+                <button type="button" class="tag-chip" data-tag="${esc(key)}">${esc(t.name)} <span class="tag-count">${t.count}</span></button>`
+            ).join("");
+    }
+
+    bar.querySelectorAll(".tag-chip").forEach(btn => {
+        const on = btn.hasAttribute("data-tag-all")
+            ? activeTagFilters.size === 0
+            : activeTagFilters.has(btn.dataset.tag);
+        btn.setAttribute("aria-pressed", String(on));
+    });
+
+    document.querySelectorAll("[data-schedule]").forEach(btn =>
+        btn.setAttribute("aria-pressed", String(btn.dataset.schedule === scheduleFilter))
+    );
+
+    $("searchClear").hidden = searchQuery === "";
+
+    const status = $("filterStatus");
+    status.hidden = !filtersActive();
+    status.textContent = `Showing ${shownTasks().length} of ${plural(baseTasks().length, "habit")}`;
+}
+
+function setTierFilter(tier) {
+    settings.tierFilter = tier;
+    settings.tierFilterDay = tier ? dayKey() : null;
+    saveSettings();
+    skipped = [];
+    render();
+}
+
+function setSearch(value) {
+    searchQuery = value;
+    $("habitSearch").value = value;
+    render();
+}
+
+function clearFilters() {
+    activeTagFilters.clear();
+    scheduleFilter = "all";
+    setSearch("");
+}
+
+function toggleTagFilter(key) {
+    if (activeTagFilters.has(key)) activeTagFilters.delete(key);
+    else activeTagFilters.add(key);
+    render();
+}
+
+let paintedLayout = "";   // what the list currently shows, minus the card contents
+let paintedCards = [];
+
+function paintCards(list, skeleton, cards) {
+    const layout = skeleton + "\u0001" + cards.map(c => c.id).join("\u0001");
+    const full = () => {
+        list.innerHTML = skeleton.replace(/<!--c(\d+)-->/g, (_, i) => cards[i].html);
+    };
+
+    if (layout !== paintedLayout || !list.firstElementChild) {
+        full();
+    } else {
+        let nodes = null, ok = true;
+
+        for (let i = 0; i < cards.length && ok; i++) {
+            if (paintedCards[i].html === cards[i].html) continue; // unchanged: leave it alone
+
+            nodes ??= new Map([...list.querySelectorAll(".habit[data-id]")].map(el => [el.dataset.id, el]));
+            const el = nodes.get(cards[i].id);
+            if (el) el.outerHTML = cards[i].html;
+            else ok = false;
+        }
+        if (!ok) full();
+    }
+
+    paintedLayout = layout;
+    paintedCards = cards;
+}
+
 function render() {
     renderTiers();
     renderNudge();
+    renderFilters();
 
     $("lastExportText").textContent = lastExportText();
     $("hideCompletedBtn").setAttribute("aria-pressed", String(settings.hideCompleted));
-    $("badDayBtn").setAttribute("aria-pressed", String(isBadDay()));
+    $("tierFilterSelect").value = String(tierFilter() ?? "");
 
     document.querySelectorAll("[data-view]").forEach(btn =>
         btn.setAttribute("aria-pressed", String(btn.dataset.view === currentView))
@@ -1209,24 +1485,33 @@ function render() {
     const shown = shownTasks();
 
     if (activeTasks().length === 0) {
-        list.innerHTML = empty(tasks.length
+        paintedLayout = ""; list.innerHTML = empty(tasks.length
             ? "Every habit is archived. Restore one from Settings."
             : "No habits yet. Tap + to add your first one.");
         return;
     }
 
     if (shown.length === 0) {
-        list.innerHTML = empty("Bad-day mode shows Tier 1 habits only, and you don't have any yet.");
+        paintedLayout = ""; list.innerHTML = baseTasks().length && filtersActive()
+            ? empty(`No habits match.<br><button type="button" class="secondary" data-clear-filters>Clear search and filters</button>`)
+            : empty(`You don't have any Tier ${tierFilter()} habits.<br><button type="button" class="secondary" data-clear-tier>Show all tiers</button>`);
         return;
     }
+
+    const searching = searchQuery.trim() !== "";
 
     const todays = shown.filter(h => scheduleInfo(h).inToday);
 
     if (currentView === "focus") {
-        const [next] = focusOrder();
-        list.innerHTML = next
-            ? focusCard(next)
-            : empty(todays.length ? "<h2>🎉 All habits complete!</h2>" : "<h2>Nothing due today 🎉</h2>");
+        const order = focusOrder();
+        const [next] = order;
+        paintedLayout = ""; list.innerHTML = next
+            ? (order.length > 1 ? randomButton() : "") + focusCard(next)
+            : filtersActive()
+                ? empty(todays.length
+                    ? "<h2>🎉 All matching habits complete!</h2>"
+                    : "<h2>No matching habits due today</h2><p class=\"hint\">Focus view only shows habits due today. Switch to Standard or Compact to see the rest.</p>")
+                : empty(todays.length ? "<h2>🎉 All habits complete!</h2>" : "<h2>Nothing due today 🎉</h2>");
         return;
     }
 
@@ -1234,28 +1519,42 @@ function render() {
         .filter(h => !scheduleInfo(h).inToday)
         .sort((a, b) => scheduleInfo(a).nextKey.localeCompare(scheduleInfo(b).nextKey) || byOrder(a, b));
 
+    // While searching, finished habits stay visible so a search never "loses" one
     const visible = todays
-        .filter(h => !(settings.hideCompleted && scheduleInfo(h).isDone))
+        .filter(h => !(settings.hideCompleted && !searching && scheduleInfo(h).isDone))
         .sort(byOrder);
 
     const week = weekDays();
-    const card = h => (currentView === "compact" ? compactCard(h) : standardCard(h, week));
+    // Cards are collected as numbered slots so an unchanged list can be left alone and just the
+    // tapped card swapped (rebuilding 100+ cards on every tap is what made taps feel slow)
+    const cards = [];
+    const card = h => {
+        cards.push({
+            id: h.id,
+            html: (currentView === "compact" ? compactCard(h) : standardCard(h, week)).trim()
+        });
+        return `<!--c${cards.length - 1}-->`;
+    };
 
     let html = visible.length
         ? visible.map(card).join("")
-        : empty(todays.length ? "🎉 All done for today!" : "Nothing due today 🎉");
+        : empty(!filtersActive()
+            ? (todays.length ? "🎉 All done for today!" : "Nothing due today 🎉")
+            : todays.length
+                ? "🎉 All matching habits are done for today!"
+                : "None of the matching habits are due today. Check “Not today” below.");
 
     // Habits that aren't due today live in a collapsed section. Each still has a check
     // button: tapping it does the next one early.
     if (later.length) {
         html += `
-            <details class="not-today"${notTodayOpen ? " open" : ""}>
+            <details class="not-today"${notTodayOpen || filtersActive() ? " open" : ""}>
                 <summary><span>Not today</span><span class="count">${later.length}</span></summary>
                 ${later.map(card).join("")}
             </details>`;
     }
 
-    list.innerHTML = html;
+    paintCards(list, html, cards);
 }
 
 /* ==========================================================
@@ -1469,6 +1768,19 @@ function readRepeat() {
     }
 }
 
+// Existing tags (from every habit, archived too) as tick-boxes; new ones are typed in
+function renderTagPicker(selected) {
+    const chosen = new Set(selected.map(tagKey));
+    const all = tagCounts(tasks);
+
+    $("tagPicker").hidden = all.length === 0;
+    $("tagPicker").innerHTML = all.map(([key, t]) => `
+        <label class="chip">
+            <input type="checkbox" value="${esc(t.name)}"${chosen.has(key) ? " checked" : ""}>
+            <span>${esc(t.name)}</span>
+        </label>`).join("");
+}
+
 function openHabitDialog(id = null) {
     editingId = id;
     const habit = id ? find(id) : null;
@@ -1479,6 +1791,8 @@ function openHabitDialog(id = null) {
     $("habitName").value = habit?.name ?? "";
     $("habitTier").value = habit?.tier ?? "";
     $("habitTime").value = habit?.scheduled ?? "";
+    renderTagPicker(habit?.tags ?? []);
+    $("habitTags").value = "";
 
     $("habitRepeat").value = rule.type;
     $("repeatCount").value = rule.type === "weekly" ? rule.count : 3;
@@ -1513,8 +1827,15 @@ function submitHabitForm(event) {
         return;
     }
 
+    // Typed tags reuse the spelling of an existing tag ("social" -> "Social")
+    const known = new Map(tagCounts(tasks).map(([key, t]) => [key, t.name]));
+    const picked = [...$("tagPicker").querySelectorAll("input:checked")].map(i => i.value);
+    const tags = cleanTags([...picked, ...$("habitTags").value.split(",")])
+        .map(t => known.get(tagKey(t)) ?? t);
+
     const data = {
         name,
+        tags,
         tier: Number($("habitTier").value),
         scheduled: $("habitTime").value,
         repeat: normalizeSchedule(repeat)
@@ -1538,6 +1859,28 @@ function bindEvents() {
 
     // One delegated listener for every card button
     list.addEventListener("click", e => {
+        // Focus view: remember whether *you* opened or closed the notes (the click happens before the toggle)
+        const summary = e.target.closest("details.notes > summary");
+        if (summary && currentView === "focus") {
+            const panel = summary.parentElement;
+            const habitId = panel.closest("[data-id]")?.dataset.id;
+            if (habitId) focusNotes.set(habitId, !panel.open);
+        }
+
+        if (e.target.closest("[data-random]")) {
+            pickRandomHabit();
+            return;
+        }
+
+        if (e.target.closest("[data-clear-filters]")) {
+            clearFilters();
+            return;
+        }
+        if (e.target.closest("[data-clear-tier]")) {
+            setTierFilter(null);
+            return;
+        }
+
         const btn = e.target.closest("[data-action]");
         const id = btn?.closest("[data-id]")?.dataset.id;
         if (!id) return;
@@ -1547,7 +1890,8 @@ function bindEvents() {
             edit: () => openHabitDialog(id),
             archive: () => archiveHabit(id),
             detail: () => openDetail(id),
-            skip: () => skipHabit(id)
+            skip: () => skipHabit(id),
+            tag: () => toggleTagFilter(btn.dataset.tag)
         })[btn.dataset.action]?.();
     });
 
@@ -1564,20 +1908,79 @@ function bindEvents() {
     // Remember which notes panels are open ("toggle" doesn't bubble, so capture)
     list.addEventListener("toggle", e => {
         if (e.target.matches("details.not-today")) {
-            notTodayOpen = e.target.open;
+            // Filtering force-opens this section; don't remember that as the user's choice
+            if (!filtersActive()) notTodayOpen = e.target.open;
             return;
         }
-        if (!e.target.matches("details.notes")) return;
+        if (currentView === "focus" || !e.target.matches("details.notes")) return;
         const id = e.target.closest("[data-id]")?.dataset.id;
         if (!id) return;
         e.target.open ? openNotes.add(id) : openNotes.delete(id);
     }, true);
+
+    // Search box + tag filter bar
+    const search = $("habitSearch");
+    let searchTimer;
+    search.addEventListener("input", () => {
+        searchQuery = search.value;
+        $("searchClear").hidden = searchQuery === "";
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(render, 120);
+    });
+    search.addEventListener("keydown", e => {
+        if (e.key === "Escape" && search.value) {
+            e.preventDefault();
+            setSearch("");
+        }
+    });
+    $("searchClear").addEventListener("click", () => {
+        setSearch("");
+        search.focus();
+    });
+    $("tagBar").addEventListener("click", e => {
+        const btn = e.target.closest(".tag-chip");
+        if (!btn) return;
+
+        if (btn.hasAttribute("data-tag-all")) {
+            activeTagFilters.clear();
+            render();
+        } else {
+            toggleTagFilter(btn.dataset.tag);
+        }
+    });
+
+    // Completion history inside the detail sheet
+    $("detailBody").addEventListener("click", e => {
+        const btn = e.target.closest("[data-history]");
+        const habit = find(detailId);
+        if (!btn || !habit) return;
+
+        if (btn.dataset.history === "add") {
+            addPastCompletion(habit, $("historyDate").value);
+        } else if (btn.dataset.history === "delete") {
+            removeCompletion(habit, btn.dataset.day);
+        } else if (btn.dataset.history === "more") {
+            const draft = $("historyDate").value;
+            historyAll = !historyAll;
+            renderDetail();
+            $("historyDate").value = draft;
+        }
+    });
+
+    // Daily / non-daily filter
+    document.querySelectorAll("[data-schedule]").forEach(btn =>
+        btn.addEventListener("click", () => {
+            scheduleFilter = btn.dataset.schedule;
+            render();
+        })
+    );
 
     // View switcher
     document.querySelectorAll("[data-view]").forEach(btn =>
         btn.addEventListener("click", () => {
             currentView = btn.dataset.view;
             skipped = [];
+            focusPick = null;
             store.set(VIEW_KEY, currentView);
             render();
         })
@@ -1612,11 +2015,7 @@ function bindEvents() {
         render();
     });
 
-    $("badDayBtn").addEventListener("click", () => {
-        settings.badDay = isBadDay() ? null : dayKey();
-        saveSettings();
-        render();
-    });
+    $("tierFilterSelect").addEventListener("change", e => setTierFilter(Number(e.target.value) || null));
 
     // Preferences
     $("sortSelect").addEventListener("change", e => {
@@ -1707,15 +2106,26 @@ function bindEvents() {
         }
     };
     document.addEventListener("visibilitychange", () => {
-        if (!document.hidden) checkRollover();
+        if (document.hidden) flushSave();
+        else checkRollover();
     });
+    window.addEventListener("pagehide", flushSave);
     setInterval(checkRollover, 60000);
 }
 
 /* ==========================================================
    Init
    ========================================================== */
+// iOS Safari ignores user-scalable=no, so also cancel pinch gestures ourselves.
+// (Double-tap zoom is turned off with touch-action in style.css.)
+function blockPinchZoom() {
+    ["gesturestart", "gesturechange", "gestureend"].forEach(type =>
+        document.addEventListener(type, e => e.preventDefault())
+    );
+}
+
 function init() {
+    blockPinchZoom();
     $("habitTier").innerHTML =
         `<option value="" disabled selected>Tier</option>` +
         TIERS.map(t => `<option value="${t}">Tier ${t}</option>`).join("");
@@ -1731,6 +2141,9 @@ function init() {
 
     tasks = loadTasks();
     loadSettings();
+    $("tierFilterSelect").innerHTML =
+        `<option value="">All tiers</option>` +
+        TIERS.map(t => `<option value="${t}">Tier ${t} - ${TIER_FLAVOR[t]}</option>`).join("");
     $("sortSelect").value = settings.sort;
     $("weekStartSelect").value = settings.weekStart;
 
