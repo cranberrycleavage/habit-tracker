@@ -41,16 +41,18 @@ html:not([data-app="todo"]) #todoApp {
 
 .pager {
     display: flex;
-    gap: 2px;
+    gap: 4px;
+    margin-top: -2px;
 }
 
+/* big tap target (44px tall, 64px wide) around a small, easy-to-read dot */
 .pager-dot {
-    width: 32px;
-    min-width: 32px;
-    height: 24px;
-    min-height: 24px;
+    width: 64px;
+    min-width: 64px;
+    height: 44px;
+    min-height: 44px;
     padding: 0;
-    border-radius: 12px;
+    border-radius: 14px;
     background: transparent;
 }
 
@@ -60,10 +62,10 @@ html:not([data-app="todo"]) #todoApp {
 
 .pager-dot::before {
     content: "";
-    width: 8px;
-    height: 8px;
+    width: 14px;
+    height: 14px;
     border-radius: 50%;
-    border: 1.5px solid var(--text-secondary);
+    border: 2px solid var(--text-secondary);
     transition: background .15s, border-color .15s;
 }
 
