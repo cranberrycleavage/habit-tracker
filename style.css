@@ -144,7 +144,6 @@ h1 {
 .card,
 .habit {
     background: var(--card);
-    backdrop-filter: blur(20px);
     border: 1px solid var(--border);
     border-radius: var(--radius);
     box-shadow: var(--shadow);
@@ -1114,4 +1113,308 @@ button:disabled {
     .compact-habit .complete-btn {
         min-width: 48px;
     }
+}
+
+
+/* ---------- SEARCH + TAG FILTER ---------- */
+
+.filters {
+    margin-bottom: 12px;
+}
+
+.search-box {
+    position: relative;
+}
+
+.search-box input {
+    padding-left: 44px;
+    padding-right: 52px;
+    -webkit-appearance: none;
+    appearance: none;
+}
+
+/* the clear button below replaces the browser's own (hard to see on dark themes) */
+.search-box input::-webkit-search-cancel-button,
+.search-box input::-webkit-search-decoration {
+    -webkit-appearance: none;
+    display: none;
+}
+
+.search-icon {
+    position: absolute;
+    left: 14px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: inline-flex;
+    color: var(--text-secondary);
+    pointer-events: none;
+}
+
+.search-icon .icon,
+.search-clear .icon {
+    width: 20px;
+    height: 20px;
+}
+
+.search-clear {
+    position: absolute;
+    right: 4px;
+    top: 50%;
+    width: 44px;
+    min-width: 44px;
+    min-height: 44px;
+    margin-top: -22px;
+    padding: 0;
+    background: transparent;
+    color: var(--text-secondary);
+}
+
+.search-clear:hover {
+    background: var(--field);
+    color: var(--text);
+}
+
+/* one scrollable row, so 30+ tags never push the habits off screen */
+.tag-bar {
+    display: flex;
+    gap: 6px;
+    margin-top: 8px;
+    padding-bottom: 6px;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: thin;
+    -webkit-overflow-scrolling: touch;
+}
+
+.tag-chip {
+    flex: 0 0 auto;
+    min-height: 36px;
+    padding: 6px 12px;
+    gap: 6px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--field);
+    color: var(--text);
+    font-size: .9rem;
+    white-space: nowrap;
+}
+
+.tag-chip:hover {
+    background: var(--border);
+}
+
+.tag-chip[aria-pressed="true"] {
+    background: var(--primary);
+    color: var(--on-primary);
+    border-color: transparent;
+}
+
+.tag-count {
+    font-size: .8rem;
+    font-weight: 500;
+    opacity: .7;
+}
+
+.filter-status {
+    margin: 4px 2px 0;
+}
+
+/* tags shown on habit cards (tap one to filter by it) */
+.tag-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+}
+
+.tag-pill {
+    min-height: 28px;
+    padding: 2px 10px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--field);
+    color: var(--text-secondary);
+    font-size: .8rem;
+}
+
+.tag-pill:hover {
+    background: var(--border);
+    color: var(--text);
+}
+
+.tag-pill.on {
+    background: var(--primary);
+    color: var(--on-primary);
+    border-color: transparent;
+}
+
+/* existing tags inside the add/edit dialog: scroll if there are many */
+.tag-picker {
+    max-height: 168px;
+    margin-bottom: 8px;
+    overflow-y: auto;
+}
+
+.habit.empty .secondary {
+    margin-top: 12px;
+}
+
+
+/* ---------- COMPLETION HISTORY (detail sheet) ---------- */
+
+.history-add {
+    display: flex;
+    gap: 8px;
+}
+
+.history-add input {
+    flex: 1;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.history-add button {
+    flex: 0 0 auto;
+}
+
+.history-list {
+    margin: 10px 0 0;
+    padding: 0;
+    list-style: none;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+}
+
+.history-list li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 2px 2px 2px 14px;
+    border-bottom: 1px solid var(--border);
+}
+
+.history-list li:last-child {
+    border-bottom: none;
+}
+
+.history-del {
+    width: 44px;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0;
+    background: transparent;
+    color: var(--icon);
+}
+
+.history-del:hover {
+    background: var(--field);
+}
+
+.history-more {
+    width: 100%;
+    margin-top: 8px;
+}
+
+
+/* ---------- TIER FILTER (toolbar) ---------- */
+
+.pill-select {
+    flex: 1.3;
+    min-width: 0;
+    width: auto;
+    padding: 8px 10px;
+    border-radius: 12px;
+    text-overflow: ellipsis;
+}
+
+
+/* ---------- DAILY / NON-DAILY FILTER ---------- */
+
+.filters .schedule-filter {
+    margin: 4px 0 0;
+}
+
+
+/* ---------- TIME / DATE INPUTS ON MOBILE ---------- */
+
+/* iOS Safari gives these a fixed intrinsic width that ignores width:100%, so they spill out of
+   the dialog. min-width:0 lets them shrink; appearance:none makes them follow the other fields. */
+input[type="time"],
+input[type="date"] {
+    -webkit-appearance: none;
+    appearance: none;
+    display: block;
+    min-width: 0;
+    max-width: 100%;
+    min-height: 52px; /* an empty field would otherwise collapse to nothing on iOS */
+    text-align: left;
+}
+
+input[type="time"]::-webkit-date-and-time-value,
+input[type="date"]::-webkit-date-and-time-value {
+    text-align: left;
+}
+
+
+/* ---------- NO PINCH / DOUBLE-TAP ZOOM ---------- */
+
+/* pan only: no pinch-zoom, no double-tap zoom. Scrolling and horizontal swipes still work. */
+html {
+    touch-action: pan-x pan-y;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+}
+
+/* iOS zooms in when a field under 16px is focused, so keep the filter dropdown at 16px */
+.pill-select {
+    font-size: 16px;
+}
+
+
+/* ---------- RANDOM HABIT BUTTON (Focus view) ---------- */
+
+.random-btn {
+    width: 100%;
+    margin-bottom: 12px;
+    gap: 8px;
+}
+
+.random-btn .icon {
+    width: 20px;
+    height: 20px;
+}
+
+
+/* ---------- PERFORMANCE ---------- */
+
+/* the browser skips layout and paint for cards that are off screen */
+.habit {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 230px;
+}
+
+.compact-habit {
+    contain-intrinsic-size: auto 76px;
+}
+
+.focus-card,
+.habit.empty {
+    content-visibility: visible;
+}
+
+/* The page gradient sits on its own fixed layer instead of background-attachment: fixed,
+   which forces a repaint of the whole page on every scroll on many phones. */
+body {
+    background-image: none;
+    background-attachment: scroll;
+}
+
+body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    background-image: var(--body-gradient);
+    pointer-events: none;
 }
