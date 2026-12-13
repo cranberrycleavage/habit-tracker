@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <title>Habit Tracker</title>
 
     <meta name="theme-color" content="#102a13">
@@ -68,7 +68,26 @@
 
             <div class="toolbar">
                 <button type="button" id="hideCompletedBtn" class="pill" aria-pressed="false">Hide done</button>
-                <button type="button" id="badDayBtn" class="pill" aria-pressed="false">Bad day: Tier 1 only</button>
+                <label for="tierFilterSelect" class="sr-only">Show only one tier</label>
+                <select id="tierFilterSelect" class="pill pill-select"></select>
+            </div>
+
+            <div class="filters">
+                <div class="search-box">
+                    <span class="search-icon" data-icon="search"></span>
+                    <label for="habitSearch" class="sr-only">Search habits</label>
+                    <input id="habitSearch" type="search" placeholder="Search habits or tags"
+                        autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="search">
+                    <button type="button" id="searchClear" class="search-clear" data-icon="x"
+                        title="Clear search" aria-label="Clear search" hidden></button>
+                </div>
+                <div id="tagBar" class="tag-bar" role="group" aria-label="Filter by tag" hidden></div>
+                <div class="toolbar schedule-filter" role="group" aria-label="Filter by repeat schedule">
+                    <button type="button" class="pill" data-schedule="all" aria-pressed="true">All schedules</button>
+                    <button type="button" class="pill" data-schedule="daily" aria-pressed="false">Daily</button>
+                    <button type="button" class="pill" data-schedule="nondaily" aria-pressed="false">Non-daily</button>
+                </div>
+                <p id="filterStatus" class="hint filter-status" role="status" hidden></p>
             </div>
 
             <section class="card" id="tierSummary">
@@ -143,6 +162,11 @@
 
             <label for="habitTime">Scheduled time</label>
             <input id="habitTime" type="time" required>
+
+            <label for="habitTags">Tags (optional)</label>
+            <div id="tagPicker" class="chips tag-picker" role="group" aria-label="Existing tags" hidden></div>
+            <input id="habitTags" maxlength="200" autocomplete="off"
+                placeholder="New tags, separated by commas">
 
             <label for="habitRepeat">Repeats</label>
             <select id="habitRepeat">
