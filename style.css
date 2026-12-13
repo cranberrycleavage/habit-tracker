@@ -103,9 +103,9 @@ h1 {
     color: var(--text);
 }
 
-.header-icon-btn:hover {
+.header-icon-btn:active {
     background: transparent;
-    transform: scale(1.12);
+    transform: scale(.88);
 }
 
 .header-icon-btn .icon {
@@ -129,7 +129,7 @@ h1 {
     border: 1px solid var(--border);
 }
 
-.view-toggle button:hover {
+.view-toggle button:active {
     background: var(--border);
 }
 
@@ -250,8 +250,8 @@ button,
     transition: background .15s, transform .15s;
 }
 
-button:hover,
-.import-button:hover {
+button:active,
+.import-button:active {
     background: var(--primary-hover);
 }
 
@@ -298,9 +298,9 @@ button:disabled {
 }
 
 .complete-btn { background: var(--success); color: var(--on-success); }
-.complete-btn:hover { background: var(--success-hover); }
+.complete-btn:active { background: var(--success-hover); }
 .skip-btn { background: var(--warning); color: var(--on-warning); }
-.skip-btn:hover { background: var(--warning-hover); }
+.skip-btn:active { background: var(--warning-hover); }
 
 .complete-btn .icon,
 .skip-btn .icon {
@@ -321,12 +321,12 @@ button:disabled {
     border-radius: 8px;
 }
 
-.edit-btn:hover,
-.archive-btn:hover,
-.restore-btn:hover,
-.delete-btn:hover {
+.edit-btn:active,
+.archive-btn:active,
+.restore-btn:active,
+.delete-btn:active {
     background: transparent;
-    transform: scale(1.08);
+    transform: scale(.88);
 }
 
 .edit-btn .icon,
@@ -537,7 +537,7 @@ button:disabled {
     line-height: 1;
 }
 
-.dialog-close:hover {
+.dialog-close:active {
     background: var(--field);
 }
 
@@ -575,7 +575,7 @@ button:disabled {
     border: 1px solid var(--border);
 }
 
-.secondary:hover {
+.secondary:active {
     background: var(--border);
 }
 
@@ -597,7 +597,7 @@ button:disabled {
     border: 1px solid var(--border);
 }
 
-.pill:hover {
+.pill:active {
     background: var(--border);
 }
 
@@ -729,7 +729,7 @@ button:disabled {
     text-decoration: underline;
 }
 
-.toast button:hover {
+.toast button:active {
     background: transparent;
 }
 
@@ -788,10 +788,9 @@ button:disabled {
     overflow-wrap: anywhere;
 }
 
-.habit-name:hover {
+.habit-name:active {
     background: none;
-    text-decoration: underline;
-    text-underline-offset: 3px;
+    opacity: .6;
 }
 
 .compact-habit .habit-name {
@@ -1169,7 +1168,7 @@ button:disabled {
     color: var(--text-secondary);
 }
 
-.search-clear:hover {
+.search-clear:active {
     background: var(--field);
     color: var(--text);
 }
@@ -1199,7 +1198,7 @@ button:disabled {
     white-space: nowrap;
 }
 
-.tag-chip:hover {
+.tag-chip:active {
     background: var(--border);
 }
 
@@ -1237,7 +1236,7 @@ button:disabled {
     font-size: .8rem;
 }
 
-.tag-pill:hover {
+.tag-pill:active {
     background: var(--border);
     color: var(--text);
 }
@@ -1307,7 +1306,7 @@ button:disabled {
     color: var(--icon);
 }
 
-.history-del:hover {
+.history-del:active {
     background: var(--field);
 }
 
